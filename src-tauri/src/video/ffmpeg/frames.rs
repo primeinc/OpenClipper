@@ -407,37 +407,43 @@ mod studio_boundary_tests {
                 "selected video frames were lost or altered for {start}..{end}"
             );
 
-            for path in [&source, &trimmed] {
+            // MP4 edit lists may shorten the final packet's *reported* duration
+            // when the audio track starts after zero. Compare the selected AAC
+            // packets themselves, including their rebased presentation times,
+            // so missing audio is not confused with container bookkeeping.
+            let audio_packets = |path: &Path, window: Option<(f64, f64)>| {
                 let mut probe = ffmpeg::format::input(path).unwrap();
                 let mut packets = Vec::new();
                 for (stream, packet) in probe.packets() {
-                    if stream.parameters().medium() == Type::Audio {
-                        let tb = stream.time_base();
-                        let sec = tb.numerator() as f64 / tb.denominator() as f64;
-                        let pts = packet.pts().or_else(|| packet.dts()).unwrap_or(0) as f64 * sec;
-                        let duration = packet.duration() as f64 * sec;
-                        if path == &trimmed || (pts >= start - 0.03 && pts <= end + 0.03) {
-                            packets.push((pts, duration, packet.size()));
-                        }
+                    if stream.parameters().medium() != Type::Audio {
+                        continue;
                     }
-                }
-                eprintln!("audio {start}..{end} {path:?}: {packets:?}");
-            }
-            let mut input = ffmpeg::format::input(&trimmed).unwrap();
-            let mut audio_end = 0.0_f64;
-            for (stream, packet) in input.packets() {
-                if stream.parameters().medium() == Type::Audio {
                     let tb = stream.time_base();
-                    let timestamp = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
-                    let end = (timestamp + packet.duration()) as f64
+                    let pts = packet.pts().or_else(|| packet.dts()).unwrap() as f64
                         * tb.numerator() as f64 / tb.denominator() as f64;
-                    audio_end = audio_end.max(end);
+                    let rebased = if let Some((start, end)) = window {
+                        if pts < start || pts >= end {
+                            continue;
+                        }
+                        pts - start
+                    } else {
+                        pts
+                    };
+                    packets.push((rebased, packet.data().unwrap().to_vec()));
                 }
+                packets
+            };
+            let expected_audio = audio_packets(&source, Some((start, end)));
+            let actual_audio = audio_packets(&trimmed, None);
+            assert!(!expected_audio.is_empty());
+            assert_eq!(actual_audio.len(), expected_audio.len(), "audio packet loss for {start}..{end}");
+            for ((actual_pts, actual_payload), (expected_pts, expected_payload)) in
+                actual_audio.iter().zip(expected_audio.iter())
+            {
+                // The MP4 movie time scale quantizes edit-list delays to milliseconds.
+                assert!((actual_pts - expected_pts).abs() <= 0.001, "audio PTS changed for {start}..{end}: {actual_pts} vs {expected_pts}");
+                assert_eq!(actual_payload, expected_payload, "audio payload changed for {start}..{end}");
             }
-            assert!(
-                audio_end >= end - start - 1.0 / 48_000.0,
-                "audio was prematurely truncated for {start}..{end}: {audio_end}"
-            );
         }
     }
 
