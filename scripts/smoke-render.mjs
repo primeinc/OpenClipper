@@ -111,7 +111,7 @@ try {
   assert.ok(pageReady, "Built smoke entry failed to load: " + browserErrors);
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
     console.log("SMOKE", "loading export modules");
-    const { renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig,
+    const { renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig, CLIPPER_FORMAT_DEFS,
       Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
       globalThis.__clipperSmoke;
     const bytes = Uint8Array.from(atob(${JSON.stringify(encoded)}), c => c.charCodeAt(0));
@@ -132,9 +132,8 @@ try {
     const format = { id: 'youtube', platform: 'youtube', aspectId: '16-9', mode: 'crop' };
     const identityBytes = Uint8Array.from(atob(${JSON.stringify(identityEncoded)}), c => c.charCodeAt(0));
     const identitySource = new File([identityBytes], 'frame-identity.mp4', { type: 'video/mp4' });
-    const frameOrders = [];
-    for (const [decode, encode] of [['no-preference', 'no-preference'], ['prefer-software', 'no-preference'], ['no-preference', 'prefer-software'], ['prefer-software', 'prefer-software']]) {
-      console.log("SMOKE", "stream export", decode, encode);
+    const renderIdentity = async (decode, encode, formatDef) => {
+      console.log("SMOKE", "stream export", formatDef.id, decode, encode);
       const identitySettings = structuredClone(settings);
       identitySettings.formats.decodeAcceleration = decode;
       identitySettings.formats.encodeAcceleration = encode;
@@ -152,7 +151,7 @@ try {
           diskBytes.set(data, position);
         },
       });
-      const identityResult = await renderClipperFormat(identitySource, format, {
+      const identityResult = await renderClipperFormat(identitySource, formatDef, {
         ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: true,
       }, {
         clipWindow: { segments: [{ startSec: 0.105, endSec: 0.495 }, { startSec: 0.705, endSec: 1.095 }] },
@@ -160,9 +159,17 @@ try {
         onDiagnostics: d => identityDiagnostics.push(d),
       });
       if (identityResult.kind !== 'disk-encoded') throw new Error('Stream export did not finalize');
-      frameOrders.push({ decode, encode, mp4Bytes: Array.from(diskBytes),
-        codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences });
+      return { formatId: formatDef.id, decode, encode, mp4Bytes: Array.from(diskBytes),
+        codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences };
+    };
+    const frameOrders = [];
+    for (const [decode, encode] of [['no-preference', 'no-preference'], ['prefer-software', 'no-preference'], ['no-preference', 'prefer-software'], ['prefer-software', 'prefer-software']]) {
+      frameOrders.push(await renderIdentity(decode, encode, format));
     }
+    // The production render stage launches enabled formats together. Check the
+    // actual default presets, not only one encoder and decoder at a time.
+    frameOrders.push(...await Promise.all(CLIPPER_FORMAT_DEFS.filter(f => f.isDefaultEnabled)
+      .map(f => renderIdentity('no-preference', 'no-preference', f))));
     console.log("SMOKE", "memory export and audio checks");
     const diagnostics = [];
     const result = await renderClipperFormat(file, format, context, {
@@ -222,7 +229,7 @@ try {
   assert.deepEqual(value.sampleSizes, ["1280x720"]);
   const expectedIds = [...Array.from({ length: 12 }, (_, i) => i + 3), ...Array.from({ length: 12 }, (_, i) => i + 21)];
   for (const [index, order] of value.frameOrders.entries()) {
-    const label = `${order.decode}/${order.encode}`;
+    const label = `${order.formatId}: ${order.decode}/${order.encode}`;
     const file = join(temporary, `identity-export-${index}.mp4`);
     await writeFile(file, Buffer.from(order.mp4Bytes));
     delete order.mp4Bytes;
