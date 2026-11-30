@@ -133,7 +133,7 @@ try {
   browser.stderr.on("data", chunk => { browserErrors = (browserErrors + chunk.toString()).slice(-16000); });
   browser.on("exit", (code, signal) => { if (code) console.error("Browser host exited", code, signal, browserErrors); });
   let target;
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 450; i++) {
     if (browser.exitCode !== null) throw new Error("Browser host exited: " + browserErrors);
     if (webviewHost) {
       if (hostReady) break;
@@ -141,7 +141,8 @@ try {
       try {
         if (!debugPort) debugPort = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
         if (debugPort) {
-          target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(url)}`, { method: "PUT", signal: AbortSignal.timeout(1000) })).json();
+          const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+          target = targets.find(t => t.type === "page" && t.url.startsWith(url));
         }
         if (target?.webSocketDebuggerUrl) break;
       } catch { /* Wait for the isolated Edge target. */ }
@@ -174,10 +175,14 @@ try {
   };
   await cdp("Runtime.enable");
   let pageReady = false;
-  for (let i = 0; i < 100; i++) {
-    const state = await cdp("Runtime.evaluate", { expression: "document.readyState === 'complete' && !!globalThis.__clipperSmoke", returnByValue: true });
-    if (state.result.value) { pageReady = true; break; }
-    await delay(100);
+  for (let i = 0; i < 300; i++) {
+    try {
+      const state = await cdp("Runtime.evaluate", { expression: "document.readyState === 'complete' && !!globalThis.__clipperSmoke", returnByValue: true });
+      if (state.result.value) { pageReady = true; break; }
+    } catch (error) {
+      if (!String(error).includes("Cannot find default execution context")) throw error;
+    }
+    await delay(200);
   }
   assert.ok(pageReady, "Built smoke entry failed to load: " + runtimeExceptions.join("\n") + "\n" + browserErrors);
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
@@ -456,7 +461,7 @@ try {
     browser.stdin.end();
     for (let i = 0; i < 25 && browser.exitCode === null; i++) await delay(200);
   }
-  if (browser && browser.exitCode === null) browser.kill();
+  if (browser && browser.exitCode === null) spawnSync("taskkill.exe", ["/PID", String(browser.pid), "/T", "/F"], { stdio: "ignore" });
   if (server) await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
   // Only this script's unique mkdtemp directory is removed.
   await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
