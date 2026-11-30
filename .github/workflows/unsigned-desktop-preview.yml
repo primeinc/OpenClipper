@@ -1,0 +1,114 @@
+name: Unsigned desktop verification build
+on:
+  push:
+    branches: [build/export-fix-preview]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 34
+    env:
+      VCPKG_ROOT: C:\ffmpeg\vcpkg
+      VCPKG_DISABLE_METRICS: "1"
+      OPEN_CLIPPER_SENTRY_UPLOAD: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Check toolchain and model resources
+        shell: pwsh
+        run: |
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio 2022 with C++ not found" }
+          $msvcVersion = (Get-Content (Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
+          $linker = Join-Path $vs "VC\Tools\MSVC\$msvcVersion\bin\Hostx64\x64\link.exe"
+          if (-not (Test-Path $linker)) { throw "MSVC linker missing: $linker" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+          $models = Get-Content src-tauri/resources/models/clipper-vision/manifest.json -Raw | ConvertFrom-Json
+          foreach ($model in $models.models.PSObject.Properties.Value) {
+            $file = Join-Path src-tauri/resources/models/clipper-vision $model.onnxFile
+            if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $model.onnxSha256) {
+              throw "Invalid bundled model $file"
+            }
+          }
+      - name: Install locked JavaScript dependencies
+        run: npm ci
+      - name: Build static FFmpeg 8.1.2 with pinned vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_ROOT | Out-Null
+          Push-Location $env:VCPKG_ROOT
+          try {
+            git init
+            git remote add origin https://github.com/microsoft/vcpkg.git
+            git fetch --depth 1 origin cf1f98216ddd83d3dc838e96ba1143801992f71e
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\bootstrap-vcpkg.bat -disableMetrics
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\vcpkg.exe install ffmpeg:x64-windows-static --disable-metrics
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\vcpkg.exe list ffmpeg
+          } finally { Pop-Location }
+      - name: Build the application's DirectML speech dependency
+        run: npm run sherpa:directml
+      - name: Stage the documented vocals-isolation runtime
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'ort-packages'
+          nuget install Microsoft.ML.OnnxRuntime.DirectML -Version 1.23.0 -OutputDirectory $packages -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dest = 'third_party/onnxruntime-directml/1.23.0'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item "$packages/Microsoft.ML.OnnxRuntime.DirectML.1.23.0/*" $dest -Recurse -Force
+          $runtime = "$dest/runtimes/win-x64/native"
+          if (-not (Test-Path "$runtime/onnxruntime.dll")) { throw "ORT DLL missing" }
+          if (-not (Test-Path "$runtime/DirectML.dll")) {
+            $directml = Get-ChildItem $packages -Recurse -Filter DirectML.dll | Where-Object { $_.FullName -match 'win-x64|\\x64\\' } | Select-Object -First 1
+            if (-not $directml) { throw "x64 DirectML DLL missing" }
+            Copy-Item $directml.FullName $runtime
+          }
+      - name: Run native library tests
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = 'target-fast'
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build unsigned desktop app using upstream command
+        run: npm run tauri:build:fast
+      - name: Collect the executable and required runtime resources
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'OpenClipper-preview'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $env:CARGO_TARGET_DIR = 'target-fast'
+          node scripts/stage-windows-runtime-dlls.mjs $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item src-tauri/target-fast/release/open-clipper.exe $out
+          Copy-Item src-tauri/target-fast/release/open-clipper-mcp.exe $out
+          New-Item -ItemType Directory -Force "$out/resources/models" | Out-Null
+          Copy-Item src-tauri/resources/models/clipper-vision "$out/resources/models/" -Recurse
+          Copy-Item src-tauri/resources/youtube-import "$out/resources/" -Recurse
+          Copy-Item third_party/onnxruntime-directml/1.23.0/runtimes/win-x64/native/DirectML.dll $out -Force
+          if (Test-Path third_party/onnxruntime-directml/1.23.0/runtimes/win-x64/native/onnxruntime_providers_shared.dll) {
+            Copy-Item third_party/onnxruntime-directml/1.23.0/runtimes/win-x64/native/onnxruntime_providers_shared.dll $out -Force
+          }
+          Copy-Item LICENSE $out
+          git rev-parse HEAD > "$out/source-revision.txt"
+          Get-FileHash "$out/open-clipper.exe" -Algorithm SHA256 | Format-List
+          "PREVIEW_OUTPUT=$out" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: OpenClipper-unsigned-desktop-preview
+          path: ${{ env.PREVIEW_OUTPUT }}
+          if-no-files-found: error
+          retention-days: 7
