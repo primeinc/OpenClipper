@@ -1,0 +1,47 @@
+name: Packaged native stitched A-V proof
+on:
+  push:
+    branches: [repair/native-stitch-proof]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: OpenClipper-unsigned-desktop-preview
+          run-id: 46479291093
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/native-desktop
+      - name: Install independent FFmpeg oracle
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64'
+          Invoke-WebRequest -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264') { throw 'FFmpeg archive checksum mismatch' }
+          Expand-Archive -Path $zip -DestinationPath $root
+          $exe = @(Get-ChildItem -Path $root -Recurse -Filter ffmpeg.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one pinned ffmpeg.exe' }
+          $exe[0].DirectoryName >> $env:GITHUB_PATH
+      - name: Exercise disjoint clip intervals and verify actual audio and picture identity
+        env:
+          CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
+          CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/stitched-proof
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-stitch-audio
+        run: node scripts/smoke-desktop.mjs "$env:RUNNER_TEMP/native-desktop" 6aeb62c3c4971bb304f2ac30b770c5d25cd60728
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-stitch-proof
+          path: ${{ runner.temp }}/stitched-proof
+          if-no-files-found: error
+          retention-days: 7

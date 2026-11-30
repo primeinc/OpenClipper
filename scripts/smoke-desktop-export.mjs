@@ -1,6 +1,7 @@
 // Packaged UI acceptance: drive the real Select -> Export workflow and inspect
 // the persisted MP4 independently. No alternate renderer or encoder test host.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
@@ -9,6 +10,7 @@ import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompos
 const CASES = {
   clean: {},
   "native-bframes": {},
+  "native-stitch-audio": { stitch: true },
   "native-monotonic": { bFrames: 0 },
   "native-direct": { direct: true },
   "native-no-ctts": { noCtts: true },
@@ -23,7 +25,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable,
+    fixture, minDistinguishable, stitch = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -41,9 +43,14 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     end = duration;
     assert.equal(reference.frames.length, mode === "native-avc-fixture" ? 48 : 60);
   } else {
-    const pristine = noCtts ? source + ".pristine.mp4" : source;
+    const pristine = noCtts || stitch ? source + ".pristine.mp4" : source;
     makeIdentityVideo(pristine, ids, { bits, width, height, bFrames });
     assertFrameTimeline(readFrameTimeline(pristine, bits), ids, ids.map(i => i / 30), "source fixture");
+    if (stitch) {
+      const audio = spawnSync("ffmpeg", ["-v", "error", "-i", pristine, "-f", "lavfi", "-i", "aevalsrc=0.18*sin(2*PI*if(lt(t\\,2)\\,440\\,if(lt(t\\,4)\\,880\\,1320))*t):s=48000:d=6", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", source], { windowsHide: true, encoding: "utf8" });
+      assert.equal(audio.status, 0, audio.stderr);
+      assertFrameTimeline(readFrameTimeline(source, bits), ids, ids.map(i => i / 30), "stitched A/V source");
+    }
     if (noCtts) {
       removeCompositionTiming(pristine, source);
       // The missing composition table corrupts PTS, not picture order.
@@ -68,7 +75,8 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const steps = stepKeys.map(stepKey => ({ id: randomUUID(), projectId: id, stepKey, status: "completed",
     progress: 1, startedAt: now, completedAt: now, errorMessage: null,
     metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && direct ? { analyzerVersion: "autoflip-v47-stable-split-panels" } : null }));
-  const clip = (startSec, endSec) => [{ index: 0, startSec, endSec, segments: [{ orderIndex: 0, startSec, endSec }] }];
+  const segments = stitch ? [{ orderIndex: 0, startSec: .705, endSec: 1.295 }, { orderIndex: 1, startSec: 4.105, endSec: 5.295 }] : [{ orderIndex: 0, startSec: start, endSec: end }];
+  const clip = (startSec, endSec) => [{ index: 0, startSec, endSec, segments: startSec === start && endSec === end ? segments : [{ orderIndex: 0, startSec, endSec }] }];
   let forbidsBrowser = false;
   try {
     await invoke("local_project_put", { ownerId: "open-clipper-local-workspace-v1", project });
@@ -168,12 +176,41 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         const result = readReferenceVideo(destination, mode === "native-avc-fixture" ? 180 : 320, mode === "native-avc-fixture" ? 320 : 180);
         actual = assertReferenceVideo(result, reference, mode + " " + record.formatId, minDistinguishable);
       } else {
-        expectedIds = ids.filter(i => (i + 1) / 30 > start && i / 30 < end);
-        expectedPts = expectedIds.map(i => Math.max(0, i / 30 - start));
+        expectedIds = [];
+        expectedPts = [];
+        let offset = 0;
+        for (const segment of segments) {
+          const selected = ids.filter(i => (i + 1) / 30 > segment.startSec && i / 30 < segment.endSec);
+          expectedIds.push(...selected);
+          expectedPts.push(...selected.map(i => offset + Math.max(0, i / 30 - segment.startSec)));
+          offset += segment.endSec - segment.startSec;
+        }
         actual = readFrameTimeline(destination, bits);
         assertFrameTimeline(actual, expectedIds, expectedPts, mode + " " + record.formatId);
       }
-      results.push({ formatId: record.formatId, actual, expectedIds, expectedPts });
+      let audioProof;
+      if (stitch) {
+        const decoded = spawnSync("ffmpeg", ["-v", "error", "-i", destination, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], { windowsHide: true, maxBuffer: 1024 * 1024 });
+        assert.equal(decoded.status, 0, decoded.stderr?.toString());
+        const pcm = decoded.stdout;
+        const seconds = pcm.length / 4 / 48000;
+        assert.ok(Math.abs(seconds - 1.78) <= .05, "Audio length is not the sum of the two selected windows: " + seconds);
+        const tone = (start, end, expectedHz) => {
+          let crossings = 0, sum = 0, prior = pcm.readFloatLE(Math.round(start * 48000) * 4);
+          const samples = Math.round((end - start) * 48000);
+          for (let i = 0; i < samples; i++) {
+            const value = pcm.readFloatLE((Math.round(start * 48000) + i) * 4);
+            if (prior <= 0 && value > 0) crossings++;
+            prior = value;
+            sum += value * value;
+          }
+          const rms = Math.sqrt(sum / samples), hz = crossings / (end - start);
+          assert.ok(rms > .01 && Math.abs(hz - expectedHz) < expectedHz * .03, "Wrong stitched audio segment: " + JSON.stringify({ hz, rms, expectedHz }));
+          return { hz, rms };
+        };
+        audioProof = { duration: seconds, first: tone(.1, .45, 440), second: tone(.75, 1.6, 1320) };
+      }
+      results.push({ formatId: record.formatId, actual, expectedIds, expectedPts, audioProof });
       if (process.env.CLIPPER_DESKTOP_PROOF_DIR) {
         const output = process.env.CLIPPER_DESKTOP_PROOF_DIR;
         await mkdir(output, { recursive: true });
@@ -188,7 +225,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       assert.ok(renderPath.directCrops >= results[0].expectedIds.length, "Direct crop path did not execute for every selected picture");
       assert.equal(renderPath.canvasFrames, 0, "Direct crop unexpectedly constructed canvas-backed pictures");
     }
-    const receipt = { mode, elapsedSec: Number(elapsed.toFixed(3)), renderedMediaSec: (end - start) * formatIds.length,
+    const receipt = { mode, elapsedSec: Number(elapsed.toFixed(3)), renderedMediaSec: segments.reduce((sum, s) => sum + s.endSec - s.startSec, 0) * formatIds.length,
       sourceWidth: width, sourceHeight: height, outputs: results.length, renderPath, browserVideoDecoderConstructions: forbidsBrowser ? 0 : null,
       pictureChecks: results.reduce((sum, r) => sum + (r.actual.ids?.length ?? r.actual.frames), 0),
       exportedFiles: mp4Files, persistedExports: persisted.length, results };
