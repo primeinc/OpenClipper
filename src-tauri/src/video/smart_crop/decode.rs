@@ -95,7 +95,6 @@ pub(crate) fn scaler_dimensions_for_long_edge(
     (width, height)
 }
 
-#[cfg(windows)]
 pub(crate) fn sample_due(timestamp: f64, next_sample: &mut f64, samples_per_second: f64) -> bool {
     if timestamp + 0.001 < *next_sample {
         return false;

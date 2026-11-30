@@ -1,6 +1,8 @@
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::software::scaling::{context::Context as Scaler, flag::Flags};
 use ffmpeg_next::{format::Pixel, media::Type};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Instant;
 
@@ -11,6 +13,7 @@ use super::types::StaticFeatureSample;
 use crate::video::ffmpeg::border::BorderFeatures;
 use crate::video::ffmpeg::static_band::StaticBandDetector;
 use crate::video::ffmpeg::frames::{ensure_ffmpeg_init, AutoFlipShotBoundaryDetector};
+use crate::video::ffmpeg::presentation_clock::PictureClock;
 
 pub(crate) struct DecodeStats {
     pub sample_count: usize,
@@ -75,6 +78,7 @@ pub(crate) struct DecodeFrameState {
 pub(crate) struct DecodeSession {
     pub input: ffmpeg::format::context::Input,
     pub decoder: ffmpeg::decoder::Video,
+    pub clock: PictureClock,
     pub stream_index: usize,
     pub meta: DecodeSessionMeta,
     pub state: DecodeFrameState,
@@ -89,6 +93,7 @@ impl DecodeSession {
         file_path: &str,
         start_time: f64,
         end_time: f64,
+        cancelled: &AtomicBool,
     ) -> Result<Self, NativeVisionError> {
         ensure_ffmpeg_init().map_err(|error| {
             NativeVisionError::new("decode_failed", format!("FFmpeg init: {error}"), true)
@@ -101,6 +106,7 @@ impl DecodeSession {
             .best(Type::Video)
             .ok_or_else(|| NativeVisionError::new("decode_failed", "No video stream", true))?;
         let stream_index = stream.index();
+        let codec_id = stream.parameters().id();
         let time_base = stream.time_base();
         let time_base_sec = time_base.numerator() as f64 / time_base.denominator() as f64;
         let avg_rate = stream.avg_frame_rate();
@@ -177,15 +183,23 @@ impl DecodeSession {
             ffmpeg::frame::Video::new(Pixel::RGB24, histogram_width, histogram_height);
         let sample_frame =
             ffmpeg::frame::Video::new(Pixel::RGB24, sample_raw_width, sample_raw_height);
-        let seek_target = (start_time * 1_000_000.0).round() as i64;
-        input.seek(seek_target, ..seek_target).map_err(|error| {
-            NativeVisionError::new("decode_failed", format!("Seek: {error}"), true)
-        })?;
-        decoder.flush();
+        let clock = PictureClock::prepare(&mut input, Path::new(file_path), stream_index, codec_id, decoder.has_b_frames(), cancelled)
+            .map_err(|error| NativeVisionError::new("decode_failed", error, true))?;
+        // The repaired nominal clock depends on decoding every picture in the
+        // prepared file. For the normal prepared-range path (start=0), also
+        // begin at the file's first packet, exactly as the exporter does.
+        if start_time > 0.0 && !clock.requires_full_decode() {
+            let seek_target = (start_time * 1_000_000.0).round() as i64;
+            input.seek(seek_target, ..seek_target).map_err(|error| {
+                NativeVisionError::new("decode_failed", format!("Seek: {error}"), true)
+            })?;
+            decoder.flush();
+        }
 
         Ok(Self {
             input,
             decoder,
+            clock,
             stream_index,
             meta: DecodeSessionMeta {
                 time_base_sec,

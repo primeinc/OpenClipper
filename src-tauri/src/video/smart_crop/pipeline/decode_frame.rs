@@ -39,6 +39,7 @@ pub(crate) fn process_decoded_frame(
     state: &mut DecodeFrameState,
     meta: &DecodeSessionMeta,
     decoded: &ffmpeg_next::frame::Video,
+    timestamp: f64,
     setup: &mut PipelineSetup,
     cancelled: &Arc<AtomicBool>,
     progress: &mut impl FnMut(NativeVisionProgress) -> Result<(), NativeVisionError>,
@@ -56,10 +57,6 @@ pub(crate) fn process_decoded_frame(
             ),
         );
     }
-    let Some(pts) = decoded.pts() else {
-        return Ok(false);
-    };
-    let timestamp = pts as f64 * meta.time_base_sec;
     if timestamp >= meta.end_time {
         return Ok(true);
     }

@@ -4,6 +4,7 @@
 //! Sources: rust-ffmpeg 686fda20882c930b6092cf970c68e66cc94cdd8b:
 //! codec/decoder/opened.rs, util/frame/{mod,video}.rs, codec/packet/packet.rs.
 use super::frames::ensure_ffmpeg_init;
+use super::presentation_clock::PictureClock;
 use crate::video::smart_crop::{decode::stream_rotation, vision_logic::Rotation};
 use ffmpeg_next as ffmpeg;
 use ffmpeg::{format::Pixel, frame::Video, media::Type, Packet};
@@ -125,96 +126,11 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) { Err("Export frame stream cancelled".into()) } else { Ok(()) }
 }
 
-// A MOV/MP4 H.264 stream can contain reordered pictures despite having no
-// composition timestamps. FFmpeg still emits the actual pictures in display
-// order, but best_effort_timestamp then contains decode-clock gaps/inversions.
-// Recover only a fully observed one-packet-per-picture constant-rate clock.
-// Do not apply this policy to variable cadence or genuine composition offsets.
-struct NominalCadence {
-    first: i64,
-    step: i64,
-    packets: usize,
-}
-
-fn nominal_cadence(
-    input: &mut ffmpeg::format::context::Input,
-    stream_index: usize,
-    cancel: &AtomicBool,
-) -> Result<Option<NominalCadence>, String> {
-    let mut cadence: Option<NominalCadence> = None;
-    loop {
-        check_cancel(cancel)?;
-        let mut packet = Packet::empty();
-        match packet.read(input) {
-            Ok(()) => {}
-            Err(ffmpeg::Error::Eof) => break,
-            Err(e) => return Err(format!("Cannot inspect source video timing: {e}")),
-        }
-        if packet.stream() != stream_index { continue; }
-        let Some(pts) = packet.pts() else { return Ok(None); };
-        if packet.dts() != Some(pts) || packet.duration() <= 0 { return Ok(None); }
-        if let Some(clock) = cadence.as_mut() {
-            let expected = i64::try_from(clock.packets).ok()
-                .and_then(|n| n.checked_mul(clock.step))
-                .and_then(|offset| clock.first.checked_add(offset));
-            if expected != Some(pts) || packet.duration() != clock.step { return Ok(None); }
-            clock.packets = clock.packets.checked_add(1).ok_or("Too many source video packets")?;
-        } else {
-            if !packet.is_key() { return Ok(None); }
-            cadence = Some(NominalCadence { first: pts, step: packet.duration(), packets: 1 });
-        }
-    }
-    Ok(cadence)
-}
-
-struct NominalPictureClock {
-    cadence: NominalCadence,
-    seen: Vec<bool>,
-    pictures: usize,
-}
-
-impl NominalPictureClock {
-    fn new(cadence: NominalCadence) -> Result<Self, String> {
-        let mut seen = Vec::new();
-        seen.try_reserve_exact(cadence.packets).map_err(|_| "Cannot allocate source picture identity table")?;
-        seen.resize(cadence.packets, false);
-        Ok(Self { cadence, seen, pictures: 0 })
-    }
-
-    fn next(&mut self, frame: &Video, time_base: f64) -> Result<f64, String> {
-        // Use the unmodified packet identity carried by the decoder, not the
-        // best-effort display timestamp. A lost/duplicated picture invalidates
-        // the whole repaired timeline rather than shifting later pictures.
-        let original = frame.pts().and_then(|pts| pts.checked_sub(self.cadence.first))
-            .filter(|offset| *offset >= 0 && *offset % self.cadence.step == 0)
-            .and_then(|offset| usize::try_from(offset / self.cadence.step).ok())
-            .ok_or("Cannot identify a picture in the nominal source clock")?;
-        let seen = self.seen.get_mut(original).ok_or("Decoded picture is outside the nominal source clock")?;
-        if *seen || self.pictures >= self.cadence.packets {
-            return Err("Native decoder returned a duplicate picture in the nominal source clock".into());
-        }
-        *seen = true;
-        let ticks = i64::try_from(self.pictures).ok()
-            .and_then(|n| n.checked_mul(self.cadence.step))
-            .and_then(|offset| self.cadence.first.checked_add(offset))
-            .ok_or("Nominal video timestamp overflow")?;
-        self.pictures += 1;
-        Ok(ticks as f64 * time_base)
-    }
-
-    fn finish(&self) -> Result<(), String> {
-        if self.pictures != self.cadence.packets {
-            return Err(format!("Nominal video clock requires {} pictures, decoded {}", self.cadence.packets, self.pictures));
-        }
-        Ok(())
-    }
-}
-
 struct PresentationWindow<'a, F> {
     start: f64,
     end: f64,
     time_base: f64,
-    nominal: Option<NominalPictureClock>,
+    clock: PictureClock,
     packer: PicturePacker,
     pending: Option<(Video, f64)>,
     sequence: u32,
@@ -226,14 +142,7 @@ impl<F: FnMut(Vec<u8>) -> Result<(), String>> PresentationWindow<'_, F> {
         if frame.is_corrupt() || frame.has_decode_errors() {
             return Err("Source decoder reported damaged video picture data; export was not written".into());
         }
-        let pts = if let Some(clock) = self.nominal.as_mut() {
-            clock.next(&frame, self.time_base)?
-        } else {
-            frame.timestamp().ok_or("Decoded picture has no presentation timestamp")? as f64 * self.time_base
-        };
-        if !pts.is_finite() {
-            return Err("Decoded picture has an invalid presentation timestamp".into());
-        }
+        let pts = self.clock.timestamp(&frame, self.time_base)?;
         if let Some((previous, previous_pts)) = self.pending.take() {
             if pts <= previous_pts {
                 return Err(format!("Native decoder returned non-increasing picture PTS: {previous_pts} then {pts}"));
@@ -248,10 +157,8 @@ impl<F: FnMut(Vec<u8>) -> Result<(), String>> PresentationWindow<'_, F> {
     }
 
     fn present(&mut self, frame: Video, pts: f64, interval: f64) -> Result<(), String> {
-        let declared = self.nominal.as_ref().map_or_else(
-            || frame.packet().duration as f64 * self.time_base,
-            |clock| clock.cadence.step as f64 * self.time_base,
-        );
+        let declared = self.clock.nominal_duration(self.time_base)
+            .unwrap_or_else(|| frame.packet().duration as f64 * self.time_base);
         let duration = if declared > 0.0 { declared.min(interval) } else { interval };
         if duration <= 0.0 || !duration.is_finite() || pts + duration <= self.start || pts >= self.end {
             return Ok(());
@@ -268,7 +175,7 @@ impl<F: FnMut(Vec<u8>) -> Result<(), String>> PresentationWindow<'_, F> {
             // end bounds an otherwise unspecified final presentation interval.
             self.present(last, pts, self.end - pts)?;
         }
-        if let Some(clock) = self.nominal.as_ref() { clock.finish()?; }
+        self.clock.finish()?;
         if self.sequence == 0 {
             return Err("No decoded pictures intersect the selected video interval".into());
         }
@@ -289,7 +196,7 @@ fn drain<F: FnMut(Vec<u8>) -> Result<(), String>>(
                 let outside = window.push(frame)?;
                 // An inferred clock is valid only after verifying the complete
                 // packet/picture bijection, including the unselected tail.
-                if outside && window.nominal.is_none() { return Ok(true); }
+                if outside && !window.clock.requires_full_decode() { return Ok(true); }
             }
             Err(ffmpeg::Error::Eof) => return Ok(false),
             Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => return Ok(false),
@@ -327,21 +234,14 @@ pub(crate) fn decode_export_frames(
     let rotation = stream_rotation(&stream);
     let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
         .and_then(|c| c.decoder().video()).map_err(|e| format!("Cannot open native video decoder: {e}"))?;
-    let nominal = if decoder.has_b_frames() && codec_id == ffmpeg::codec::Id::H264
-        && input.format().name().split(',').any(|name| name == "mov") {
-        let cadence = nominal_cadence(&mut input, stream_index, cancel)?;
-        // Scanning stops immediately on genuine composition offsets; reopen
-        // without consuming input from the actual decoder.
-        input = ffmpeg::format::input(path).map_err(|e| format!("Cannot reopen export video: {e}"))?;
-        cadence.map(NominalPictureClock::new).transpose()?
-    } else { None };
+    let clock = PictureClock::prepare(&mut input, path, stream_index, codec_id, decoder.has_b_frames(), cancel)?;
     // A container keyframe is not necessarily an independently decodable
     // picture (open GOP recovery points can refer to earlier pictures).
     // Decode sequentially from the prepared range's beginning, then select
     // by presentation interval. This retains the picture crossing start.
     // The decoder remains bounded in memory; there is no full-frame cache.
     let mut window = PresentationWindow {
-        start, end, time_base, nominal, packer: PicturePacker { rotation, scaler: None },
+        start, end, time_base, clock, packer: PicturePacker { rotation, scaler: None },
         pending: None, sequence: 0, emit: &mut emit,
     };
     let mut reached_end = false;
@@ -635,6 +535,61 @@ mod tests {
             }).unwrap();
             assert_eq!(actual, (first..stop).collect::<Vec<_>>(), "open GOP {start}..{end}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires generated missing-composition-timing media"]
+    fn native_export_and_tracking_share_presentation_clock() {
+        use crate::video::smart_crop::decode::sample_due;
+        let path = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing no-CTTS fixture"));
+        ensure_ffmpeg_init().unwrap();
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let stream = input.streams().best(Type::Video).unwrap();
+        let index = stream.index();
+        let tb = f64::from(stream.time_base());
+        let codec_id = stream.parameters().id();
+        let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters()).unwrap().decoder().video().unwrap();
+        let mut clock = PictureClock::prepare(&mut input, &path, index, codec_id, decoder.has_b_frames(), &AtomicBool::new(false)).unwrap();
+        assert!(clock.requires_full_decode());
+        let mut packer = PicturePacker { rotation: Rotation::R0, scaler: None };
+        let mut repaired = Vec::new();
+        let mut raw = Vec::new();
+        let mut next_repaired = 0.0;
+        let mut next_raw = 0.0;
+        let mut decoded_count = 0u32;
+        let mut accept = |frame: Video| {
+            let t = clock.timestamp(&frame, tb).unwrap();
+            let id = identity(&packer.pack(&frame, t, 1.0/30.0, decoded_count).unwrap());
+            assert_eq!(id, decoded_count);
+            assert!((t - id as f64 / 30.0).abs() < 1e-6);
+            if sample_due(t, &mut next_repaired, 5.0) { repaired.push(id); }
+            if let Some(pts) = frame.pts() {
+                if sample_due(pts as f64 * tb, &mut next_raw, 5.0) { raw.push(id); }
+            }
+            decoded_count += 1;
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() != index { continue; }
+            decoder.send_packet(&packet).unwrap();
+            loop {
+                let mut frame = Video::empty();
+                if decoder.receive_frame(&mut frame).is_err() { break; }
+                accept(frame);
+            }
+        }
+        decoder.send_eof().unwrap();
+        loop {
+            let mut frame = Video::empty();
+            if decoder.receive_frame(&mut frame).is_err() { break; }
+            accept(frame);
+        }
+        drop(accept);
+        clock.finish().unwrap();
+        assert_eq!(decoded_count, 180);
+        let expected: Vec<u32> = (0..180).step_by(6).collect();
+        assert_eq!(repaired, expected, "tracking must sample the same presentation pictures as export");
+        assert_ne!(raw, expected, "old raw-PTS analysis must fail this fixture");
+        eprintln!("Shared presentation clock: {} correctly timed tracking samples; old raw PTS differs", repaired.len());
     }
 
 }
