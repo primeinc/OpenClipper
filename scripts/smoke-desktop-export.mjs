@@ -7,7 +7,7 @@ import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
 
 import { centerAt, makePanVideo, assertPan } from "./pan-fixture.mjs";
-import { makeMovingSubjectVideo, assertSubjectFollow } from "./subject-follow-fixture.mjs";
+import { makeMovingSubjectVideo, assertSubjectFollow, verifySubjectFollowOracle } from "./subject-follow-fixture.mjs";
 
 const LEGACY_ANALYZER = "autoflip-v47-stable-split-panels";
 const LEGACY_DETECTOR = "winml-clipper-vision-v1-policy3";
@@ -47,6 +47,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     assert.ok(process.env.CLIPPER_SUBJECT_FIXTURE, "Missing pinned person image");
     const pristine = noCtts ? source + ".pristine.mp4" : source;
     makeMovingSubjectVideo(pristine, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount);
+    if (!noCtts) verifySubjectFollowOracle(pristine, directory, frameCount);
     if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30;
     start = 0;

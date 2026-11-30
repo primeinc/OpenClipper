@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readReferenceVideo } from "./frame-order-fixture.mjs";
 
 function run(args) {
-  const p = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args], { windowsHide: true, maxBuffer: 48*1024*1024 });
+  const p = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args], { windowsHide: true, maxBuffer: 64*1024*1024 });
   assert.equal(p.status, 0, p.error?.message ?? p.stderr?.toString());
   return p.stdout;
 }
@@ -41,4 +41,18 @@ export function assertSubjectFollow(path, count, label) {
   assert.ok(safe.length>=count*.9,label+": subject not kept inside moving crop");
   assert.ok(positions.slice(0,30).some(x=>x!==null)&&positions.slice(-30).some(x=>x!==null),label+": stationary crop cannot retain both endpoints");
   return {frames:count,visible:observed.length,safe:safe.length,positions};
+}
+
+/** Positive and reachable frozen-crop controls use the very same pixel oracle. */
+export function verifySubjectFollowOracle(source, directory, count=300) {
+  const correct=directory+"/oracle-correct.mp4", frozen=directory+"/oracle-frozen.mp4";
+  const follow="crop=404:720:'max(0,min(876,30+730*min(t/9,1)+219-202))':0,scale=180:320";
+  const fixed="crop=404:720:438:0,scale=180:320";
+  for (const [dest, filter] of [[correct,follow],[frozen,fixed]]) {
+    run(["-y","-i",source,"-vf",filter,"-an","-c:v","libx264",dest]);
+  }
+  const positive=assertSubjectFollow(correct,count,"moving-subject positive control");
+  assert.equal(positive.safe,count,"Fixture oracle positive control must retain every marker");
+  assert.throws(()=>assertSubjectFollow(frozen,count,"moving-subject frozen-crop negative control"),/subject not kept inside moving crop/);
+  console.log("PASS independent subject-follow oracle rejects a frozen camera");
 }
