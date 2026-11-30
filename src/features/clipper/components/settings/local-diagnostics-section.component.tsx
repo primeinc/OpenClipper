@@ -26,6 +26,8 @@ export function LocalDiagnosticsSection() {
       <VStack align="stretch" gap={3}>
         <Text fontSize="xl" fontWeight="semibold">Privacy · Local diagnostics</Text>
         <Text fontSize="sm">Off at every application launch. Enabling collects a bounded in-memory error report and allows local console and native stderr logging. Logs can include local paths or media details. No automatic uploads or session recording. Only share information you have reviewed.</Text>
+        <Text fontSize="sm" fontWeight="semibold">Windows WebView2 runtime privacy</Text>
+        <Text fontSize="xs">These switches control Open Clipper only. WebView2 and Windows have their own diagnostic data, SmartScreen and crash-reporting behavior; Microsoft documents required runtime data beyond the application's control. Manage optional Windows diagnostics under Settings &gt; Privacy &amp; security &gt; Diagnostics &amp; feedback. A packaged test observed a blocked Microsoft configuration connection even with all app permissions off. Do not assume complete network silence.</Text>
         <label><input type="checkbox" checked={enabled} disabled={pending} onChange={e => void toggle(e.target.checked)} /> Enable local diagnostics for this session</label>
         <label><input type="checkbox" checked={replay} disabled={pending} onChange={e => void toggleReplay(e.target.checked)} /> Capture AutoFlip replay inputs for this session</label>
         <Text fontSize="xs">Off at every launch. Saves face/subject samples, framing and speaker evidence in the project's data folder for offline replay. This is separate from error reports; disabling stops new captures but does not delete existing files. Delete the captured file or project to remove it.</Text>

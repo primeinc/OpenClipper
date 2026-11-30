@@ -214,3 +214,5 @@ jobs:
 # Revocation race, benchmark epoch and publication cancellation smoke coverage.
 
 # Correct package collector to use the canonical staged runtime.
+
+# Verify the privacy settings including the explicit Windows platform disclosure.
