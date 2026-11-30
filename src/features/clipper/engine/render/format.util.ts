@@ -74,9 +74,10 @@ function cropScaleVideoFrame(
   if (x + width > codedW) width = evenInt(Math.max(2, codedW - x));
   if (y + height > codedH) height = evenInt(Math.max(2, codedH - y));
   if (width < 2 || height < 2) return null;
-  // WebCodecs requires even offsets for many YUV formats.
-  x = evenInt(x);
-  y = evenInt(y);
+  // Offsets may be zero. evenInt() is a dimension helper with a minimum
+  // of two; applying it to an origin moves a full-frame crop out of bounds.
+  x = Math.floor(x / 2) * 2;
+  y = Math.floor(y / 2) * 2;
   if (x + width > codedW || y + height > codedH) return null;
   // displayWidth/Height only change pixel aspect ratio, not encoded sample size.
   // A moving crop must be physically scaled through the fixed-size canvas.
