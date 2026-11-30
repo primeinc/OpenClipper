@@ -4,6 +4,10 @@
   "version": "26.11.7",
   "license": "MIT",
   "type": "module",
+  "allowScripts": {
+    "esbuild@0.28.1": true,
+    "fsevents@2.3.3": false
+  },
   "scripts": {
     "postinstall": "patch-package",
     "dev": "vite",
