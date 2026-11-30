@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
 
 export async function verifyDesktopExport({ evaluate, poll, directory, mode = "clean" }) {
@@ -124,6 +125,11 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     console.log("Persisted export", JSON.stringify(record));
     await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
     const selected = Array.from({ length: 138 }, (_, i) => i + 21);
+    const exportDir = await invoke("ensure_clipper_project_exports_dir", { projectId: id });
+    const mp4Files = (await readdir(exportDir)).filter(name => name.endsWith(".mp4"));
+    const persisted = await invoke("clipper_exports_list", { projectId: id });
+    assert.deepEqual(mp4Files, [record.fileName], "A failed attempt must not leave a partial MP4");
+    assert.equal(persisted.length, 1, "A failed attempt must not leave a second export record");
     const actual = readFrameTimeline(destination, 8);
     const expectedPts = selected.map(i => Math.max(0, i / 30 - .705));
     if (mode.startsWith("negative-control")) {
@@ -149,6 +155,16 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         console.log("PASS actual packaged automatic software recovery", JSON.stringify(fault));
       }
       console.log("PASS packaged SELECT / EXPORT " + mode + ": 138 exact source pictures and presentation timestamps");
+    }
+    if (process.env.CLIPPER_DESKTOP_PROOF_DIR) {
+      const output = process.env.CLIPPER_DESKTOP_PROOF_DIR;
+      await mkdir(output, { recursive: true });
+      await copyFile(destination, join(output, mode + ".mp4"));
+      await writeFile(join(output, mode + ".json"), JSON.stringify({
+        expectedIds: selected, actualIds: actual.ids, expectedPts, actualPts: actual.timestamps,
+        exportedFiles: mp4Files, persistedExports: persisted.length,
+        fault: mode === "clean" ? null : await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})"),
+      }, null, 2));
     }
   } catch (error) {
     console.error("Desktop export diagnostic:", await evaluate("document.body.innerText").catch(String));
