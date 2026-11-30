@@ -407,6 +407,22 @@ mod studio_boundary_tests {
                 "selected video frames were lost or altered for {start}..{end}"
             );
 
+            for path in [&source, &trimmed] {
+                let mut probe = ffmpeg::format::input(path).unwrap();
+                let mut packets = Vec::new();
+                for (stream, packet) in probe.packets() {
+                    if stream.parameters().medium() == Type::Audio {
+                        let tb = stream.time_base();
+                        let sec = tb.numerator() as f64 / tb.denominator() as f64;
+                        let pts = packet.pts().or_else(|| packet.dts()).unwrap_or(0) as f64 * sec;
+                        let duration = packet.duration() as f64 * sec;
+                        if path == &trimmed || (pts >= start - 0.03 && pts <= end + 0.03) {
+                            packets.push((pts, duration, packet.size()));
+                        }
+                    }
+                }
+                eprintln!("audio {start}..{end} {path:?}: {packets:?}");
+            }
             let mut input = ffmpeg::format::input(&trimmed).unwrap();
             let mut audio_end = 0.0_f64;
             for (stream, packet) in input.packets() {
