@@ -31,6 +31,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
   onDeleteAutoPartsClip,
   onDeleteManualClip,
   onUpsertManualClip,
+  onExportEditPackage,
+  exportingEditPackage = false,
   rangeWords,
   collageRegions,
   disabledCollageRegionIds,
@@ -84,6 +86,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
           onSelectClip={onSelectClip}
           onDeleteManualClip={onDeleteManualClip}
           onUpsertManualClip={onUpsertManualClip}
+          onExportEditPackage={onExportEditPackage}
+          exportingEditPackage={exportingEditPackage}
           rangeWords={rangeWords}
           collageRegions={collageRegions}
           disabledCollageRegionIds={disabledCollageRegionIds}
@@ -115,6 +119,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
                 activeClipIndex={activeClipIndex}
                 onSelectClip={onSelectClip}
                 onDeleteClip={onDeleteAiClip}
+                onExportEditPackage={onExportEditPackage}
+                exportingEditPackage={exportingEditPackage}
                 hideTitle
                 {...transcriptProps}
               />
@@ -139,6 +145,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
             activeClipIndex={activeClipIndex}
             onSelectClip={onSelectClip}
             onDeleteClip={onDeleteAutoPartsClip}
+            onExportEditPackage={onExportEditPackage}
+            exportingEditPackage={exportingEditPackage}
             hideTitle
             bottomInset={AUTO_PARTS_LENGTH_OVERLAY_PAD}
             {...transcriptProps}

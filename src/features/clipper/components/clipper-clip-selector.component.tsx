@@ -4,6 +4,7 @@ import { Virtuoso, type ScrollerProps } from "react-virtuoso";
 import {
   AlertCircle,
   CheckCircle2,
+  Package,
   Loader2,
   Pencil,
   Trash2,
@@ -31,6 +32,8 @@ interface ClipperClipSelectorProps {
   onSelectClip: (index: number) => void;
   onDeleteClip?: (index: number) => void;
   onEditClip?: (index: number) => void;
+  onExportEditPackage?: (index: number) => void;
+  exportingEditPackage?: boolean;
   hideTitle?: boolean;
   rangeWords?: WordCue[];
   collageRegions?: CollageRegion[];
@@ -203,6 +206,8 @@ export const ClipperClipSelector: React.FC<ClipperClipSelectorProps> = ({
   onSelectClip,
   onDeleteClip,
   onEditClip,
+  onExportEditPackage,
+  exportingEditPackage = false,
   hideTitle = false,
   rangeWords = [],
   collageRegions = [],
@@ -298,6 +303,20 @@ export const ClipperClipSelector: React.FC<ClipperClipSelectorProps> = ({
             </HStack>
 
             <HStack gap={0} flexShrink={0}>
+              {onExportEditPackage ? (
+                <ClipActionIconButton
+                  aria-label={`Open clip ${preview.clip.index + 1} as a local editing package`}
+                  title={exportingEditPackage ? "Saving local package…" : "Export editing package"}
+                  disabled={exportingEditPackage}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (exportingEditPackage) return;
+                    onExportEditPackage(preview.clip.index);
+                  }}
+                >
+                  <Package size={14} strokeWidth={1.75} />
+                </ClipActionIconButton>
+              ) : null}
               {onEditClip ? (
                 <ClipActionIconButton
                   aria-label={`Edit clip ${preview.clip.index + 1}`}

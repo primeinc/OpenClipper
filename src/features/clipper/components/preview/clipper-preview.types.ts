@@ -40,6 +40,8 @@ export interface ClipperPreviewProps {
   onResetAutoParts?: () => void;
   autoPartsResegmenting?: boolean;
   settingsDrawerVisible?: boolean;
+  onExportEditPackage?: (clipIndex: number) => void;
+  exportingEditPackage?: boolean;
 }
 
 export interface UseClipperPreviewPlaybackParams {

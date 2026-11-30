@@ -9,7 +9,6 @@ import type {
   ClipperProjectSummary,
 } from "../persistence/clipper-owner-db-api.util";
 import { appToast } from "../../../shared/utils/toast.service";
-import { extractApiErrorMessage } from "../../../shared/utils/api-client.util";
 import { useClipperUi } from "../shared/use-clipper-ui.hook";
 
 interface ClipperOwnerDetailPanelProps {
@@ -72,7 +71,7 @@ export function ClipperOwnerDetailPanel({
             onClick={() => {
               setSaving(true);
               void onSave(name.trim(), notes.trim())
-                .catch((error) => appToast.error("Could not save owner", extractApiErrorMessage(error)))
+                .catch((error) => appToast.error("Could not save owner", error instanceof Error ? error.message : String(error)))
                 .finally(() => setSaving(false));
             }}
           >
@@ -113,7 +112,7 @@ export function ClipperOwnerDetailPanel({
                 .catch((error) => appToast.error("Could not delete owner",
                   /Cannot delete owner while projects are still assigned/i.test(String(error))
                     ? "Projects are still assigned to this owner. Unassign them and retry."
-                    : extractApiErrorMessage(error)))
+                    : error instanceof Error ? error.message : String(error)))
                 .finally(() => setDeleting(false));
             }}
           />

@@ -57,7 +57,7 @@ pub(crate) fn validate_export_file_name(file_name: &str) -> Result<(), String> {
 
 /// Existing children must not be links, reparse points, or outside their parent.
 /// Local users retain OS-level control over their own directories.
-fn secure_child(parent: &Path, name: &str, directory: bool) -> Result<PathBuf, String> {
+pub(crate) fn secure_child(parent: &Path, name: &str, directory: bool) -> Result<PathBuf, String> {
     validate_export_file_name(name)?;
     let path = parent.join(name);
     match fs::symlink_metadata(&path) {

@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, HStack } from "@chakra-ui/react";
-import { ListOrdered } from "lucide-react";
+import { Package, ListOrdered } from "lucide-react";
 import {
   OutlinedActionButton,
   getOutlinedActionSurfaceProps,
@@ -8,6 +8,7 @@ import {
 import { ClipperClipsSection } from "../clipper-clips-section.component";
 import { SIDE_PANEL_TAB_OPTIONS, TOOLBAR_ACTION_BUTTON_PROPS } from "./clipper-preview.constants";
 import type { ClipperPreviewSidePanelProps } from "./clipper-preview.types";
+import { activeClipPreviewsForMode } from "../../hooks/clipper-pipeline/clip-preview.util";
 
 export function ClipperPreviewSidePanel({
   theme,
@@ -37,7 +38,25 @@ export function ClipperPreviewSidePanel({
   isRendering = false,
   onOpenRenderQueue,
   onClipSourceModeChange,
+  onExportEditPackage,
+  exportingEditPackage = false,
 }: ClipperPreviewSidePanelProps) {
+  const listPreviews = activeClipPreviewsForMode(
+    clipSourceMode,
+    safeAutoPartsPreviews,
+    safeAiPreviews,
+    safeManualPreviews,
+  );
+  const canExportEditPackage =
+    Boolean(onExportEditPackage) && listPreviews.length > 0 && !exportingEditPackage;
+
+  const handleExportEditPackage = () => {
+    if (!onExportEditPackage || listPreviews.length === 0 || exportingEditPackage) return;
+    const active = listPreviews.find((p) => p.clip.index === activeClipIndex);
+    const clipIndex = active?.clip.index ?? listPreviews[0]!.clip.index;
+    onExportEditPackage(clipIndex);
+  };
+
   return (
     <Box
       minW={0}
@@ -81,6 +100,26 @@ export function ClipperPreviewSidePanel({
             Go to render queue
           </OutlinedActionButton>
 
+          {onExportEditPackage ? (
+            <OutlinedActionButton
+              startIcon={<Package size={16} />}
+              onClick={handleExportEditPackage}
+              disabled={!canExportEditPackage}
+              loading={exportingEditPackage}
+              loadingText="Saving…"
+              title={
+                exportingEditPackage
+                  ? "Saving local package…"
+                  : canExportEditPackage
+                    ? "Export active clip as a local editing package"
+                    : "Select a clip first"
+              }
+              flexShrink={0}
+              {...TOOLBAR_ACTION_BUTTON_PROPS}
+            >
+              Export editing package
+            </OutlinedActionButton>
+          ) : null}
         </HStack>
 
         <HStack gap={1} flexShrink={0} align="center">
@@ -124,6 +163,8 @@ export function ClipperPreviewSidePanel({
           onDeleteAutoPartsClip={onDeleteAutoPartsClip}
           onDeleteManualClip={onDeleteManualClip}
           onUpsertManualClip={onUpsertManualClip}
+          onExportEditPackage={onExportEditPackage}
+          exportingEditPackage={exportingEditPackage}
           rangeWords={state.rangeWords}
           collageRegions={collageRegions}
           disabledCollageRegionIds={disabledCollageRegionIds}

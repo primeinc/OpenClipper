@@ -5,6 +5,8 @@ pub mod frames;
 pub mod histogram;
 pub mod resize;
 pub mod static_band;
+pub mod studio_clip;
+pub mod studio_thumbnails;
 
 /// Media import is local-only. Reject URL inputs and nested network protocols;
 /// do not let a playlist or external data reference turn a local edit into HTTP.

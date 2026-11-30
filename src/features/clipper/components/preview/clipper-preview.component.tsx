@@ -1,15 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, VStack } from "@chakra-ui/react";
 import { deriveRegionsFromLayoutTracks } from "../../engine/reframe/collage";
 import type { ClipperClipSegmentWindow } from "../../engine/segmentation";
 import { useClipperPreviewPlayback } from "../../hooks/use-clipper-preview-playback.hook";
 import { useClipperBrandingLogo } from "../../hooks/use-clipper-branding-logo.hook";
 import { activeClipPreviewsForMode } from "../../hooks/clipper-pipeline/clip-preview.util";
+import { CLIPPER_TRIMMED_SEGMENT_FILE } from "../../platform/native-source.util";
+import {
+  buildClipperStudioImport,
+  exportLocalEditPackage,
+  type OpenInStudioProgress,
+} from "../../lib/studio-import/build-studio-import.util";
+import type { ClipperStudioImport } from "../../lib/studio-import/clipper-studio-import.types";
+import { readClipperSmartCropAnalysis } from "../../persistence/project-data-files.util";
 import { CLIPPER_FORMAT_DEFS } from "../../shared/formats.util";
 import { useClipperUi } from "../../shared/use-clipper-ui.hook";
+import { appToast } from "../../../../shared/utils/toast.service";
+import type { ClipperFrameContext } from "../../engine/types/render.types";
 import { ClipperSettingsDrawer, type ClipperSettingsDrawerPanel } from "../clipper-settings-drawer.component";
 import { ClipperPreviewFormatsFooter } from "./formats-footer.component";
 import { ClipperPreviewHeroSection } from "./hero-section.component";
+import { OpenInStudioProgressModal } from "./open-in-studio-progress-modal.component";
 import { ClipperPreviewSidePanel } from "./side-panel.component";
 import type { ClipperPreviewProps } from "./clipper-preview.types";
 
@@ -17,6 +28,7 @@ export type { ClipperPreviewProps } from "./clipper-preview.types";
 
 export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
   const {
+    projectId,
     rangeTrimmedVideoUrl,
     autoPartsClipPreviews,
     aiClipPreviews,
@@ -33,6 +45,9 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
 
   const { theme } = useClipperUi();
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<ClipperSettingsDrawerPanel | null>(null);
+  const [exportingEditPackage, setOpeningInStudio] = useState(false);
+  const [studioOpenProgress, setStudioOpenProgress] = useState<OpenInStudioProgress | null>(null);
+  const exportingEditPackageRef = useRef(false);
 
   useEffect(() => {
     if (!settingsDrawerVisible) {
@@ -101,6 +116,88 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
       onSelectClip,
     });
 
+  const handleExportEditPackage = useCallback(
+    (clipIndex: number) => {
+      if (exportingEditPackageRef.current) return;
+      void (async () => {
+        let started = false;
+        try {
+          const preview = heroPreviews.find((p) => p.clip.index === clipIndex);
+          if (!preview) {
+            appToast.error(
+              "No clip found",
+              `Could not find clip #${clipIndex + 1} to export locally.`,
+            );
+            return;
+          }
+
+          exportingEditPackageRef.current = true;
+          started = true;
+          setOpeningInStudio(true);
+          setStudioOpenProgress({ phase: "preparing", ratio: 0 });
+
+          const contextForClip = getFrameContext(clipIndex);
+          let analysis = contextForClip?.smartCropAnalysis ?? null;
+
+          if (!analysis && projectId) {
+            try {
+              const fromDisk = await readClipperSmartCropAnalysis(projectId);
+              if (fromDisk) {
+                analysis = fromDisk;
+              }
+            } catch {
+            }
+          }
+
+          const frameContext: ClipperFrameContext | null = contextForClip
+            ? { ...contextForClip, smartCropAnalysis: analysis }
+            : null;
+
+          const videoHint = CLIPPER_TRIMMED_SEGMENT_FILE;
+          let manifest: ClipperStudioImport;
+          try {
+            manifest = buildClipperStudioImport({
+              clip: preview.clip,
+              settings,
+              frameContext,
+              sourceVideoFileName: videoHint,
+              sourceSize: {
+                width: videoRef.current?.videoWidth ?? 0,
+                height: videoRef.current?.videoHeight ?? 0,
+              },
+              preferredFormatId: primaryFormat?.id,
+            });
+          } catch (error) {
+            appToast.error(
+              "Could not export editing package",
+              error instanceof Error ? error.message : String(error),
+            );
+            return;
+          }
+          await exportLocalEditPackage(manifest, {
+            projectId,
+            onProgress: setStudioOpenProgress,
+          });
+        } catch {
+        } finally {
+          if (started) {
+            exportingEditPackageRef.current = false;
+            setOpeningInStudio(false);
+            setStudioOpenProgress(null);
+          }
+        }
+      })();
+    },
+    [
+      projectId,
+      heroPreviews,
+      getFrameContext,
+      settings,
+      primaryFormat?.id,
+      videoRef,
+    ],
+  );
+
   const pausePreview = useCallback(() => {
     videoRef.current?.pause();
   }, [videoRef]);
@@ -152,12 +249,19 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
           collageRegions={collageRegions}
           seekToTranscriptTime={seekToTranscriptTime}
           pausePreview={pausePreview}
+          onExportEditPackage={handleExportEditPackage}
+          exportingEditPackage={exportingEditPackage}
         />
       </Box>
 
       <ClipperPreviewFormatsFooter
         secondaryFormats={secondaryFormats}
         registerCanvas={registerCanvas}
+      />
+
+      <OpenInStudioProgressModal
+        isOpen={exportingEditPackage}
+        progress={studioOpenProgress}
       />
 
       <ClipperSettingsDrawer

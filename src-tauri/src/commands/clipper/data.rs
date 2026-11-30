@@ -344,3 +344,84 @@ pub fn reveal_clipper_export_in_folder(
         .map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
 }
+
+#[tauri::command]
+pub async fn extract_clipper_studio_clip(app: AppHandle, project_id: String, start_sec: f64, end_sec: f64)
+    -> Result<crate::video::ffmpeg::studio_clip::ExtractClipperStudioClipResult, String> {
+    let dir = clipper_project_data_dir(&app, &project_id)?;
+    tokio::task::spawn_blocking(move || crate::video::ffmpeg::studio_clip::extract_studio_clip_blocking(&dir, start_sec, end_sec))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn extract_clipper_studio_thumbnails(app: AppHandle, project_id: String, video_file_name: String, force: Option<bool>)
+    -> Result<crate::video::ffmpeg::studio_thumbnails::ExtractClipperStudioThumbnailsResult, String> {
+    if !crate::video::ffmpeg::studio_clip::is_studio_clip_file_name(&video_file_name) {
+        return Err("Expected an extracted local editing clip".into());
+    }
+    let dir = clipper_project_data_dir(&app, &project_id)?;
+    clipper_project_data_file_path(&app, &project_id, &video_file_name)?;
+    tokio::task::spawn_blocking(move || crate::video::ffmpeg::studio_thumbnails::extract_studio_thumbnails_blocking(
+        dir, video_file_name, force.unwrap_or(false), Some(app), project_id))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn package_root(app: &AppHandle, project_id: &str) -> Result<std::path::PathBuf, String> {
+    crate::clipper::data::secure_child(&clipper_project_data_dir(app, project_id)?, "editing-packages", true)
+}
+
+fn package_file(value: &serde_json::Value, field: &str) -> Result<String, String> {
+    let name = value.get(field).and_then(|v| v.as_str()).ok_or_else(|| format!("Missing {field}"))?;
+    validate_export_file_name(name)?;
+    Ok(name.to_owned())
+}
+
+#[tauri::command]
+pub async fn save_local_edit_package(app: AppHandle, project_id: String, manifest_contents: String) -> Result<String, String> {
+    if manifest_contents.len() > 32 * 1024 * 1024 { return Err("Editing manifest too large".into()); }
+    let data = clipper_project_data_dir(&app, &project_id)?;
+    let root = package_root(&app, &project_id)?;
+    tokio::task::spawn_blocking(move || {
+        use crate::clipper::data::secure_child;
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest_contents).map_err(|e| e.to_string())?;
+        if manifest["version"].as_u64() != Some(2) { return Err("Unsupported editing manifest".into()); }
+        let video = package_file(&manifest, "sourceVideoFileName")?;
+        if !crate::video::ffmpeg::studio_clip::is_studio_clip_file_name(&video) { return Err("Expected extracted editing clip".into()); }
+        let thumbs = &manifest["thumbnails"];
+        let index = package_file(thumbs, "indexFileName")?;
+        let pack = package_file(thumbs, "packFileName")?;
+        let id = index.strip_prefix("clip-thumbnails-").and_then(|n| n.strip_suffix(".json"))
+            .filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())).ok_or("Invalid thumbnail index name")?;
+        if pack != format!("clip-thumbnails-{id}.ndjson") { return Err("Mismatched thumbnail pack".into()); }
+        let index_doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(secure_child(&data, &index, false)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        if index_doc["videoFile"].as_str() != Some(video.as_str()) || index_doc["packFile"].as_str() != Some(pack.as_str()) {
+            return Err("Thumbnail index does not match the clip".into());
+        }
+        let cover = package_file(&index_doc, "coverFile")?;
+        if cover != format!("thumb-{id}-0000.jpg") { return Err("Invalid thumbnail cover".into()); }
+        let obj = manifest.as_object_mut().ok_or("Invalid manifest object")?;
+        for key in ["projectDataDir", "videoAbsolutePath", "manifestAbsolutePath"] { obj.remove(key); }
+        obj.insert("manifestFileName".into(), serde_json::Value::String("clipper-edit-package.json".into()));
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let package_id = uuid::Uuid::new_v4().simple().to_string();
+        let folder = secure_child(&root, &package_id, true)?;
+        fs::create_dir(&folder).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            for name in [&video, &index, &pack, &cover] {
+                fs::copy(secure_child(&data, name, false)?, secure_child(&folder, name, false)?).map_err(|e| e.to_string())?;
+            }
+            fs::write(folder.join("clipper-edit-package.json"), serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(error) = result { let _ = fs::remove_dir_all(&folder); return Err(error); }
+        Ok(package_id)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn reveal_local_edit_package(app: AppHandle, project_id: String, package_id: String) -> Result<(), String> {
+    if package_id.len() != 32 || !package_id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid package ID".into()); }
+    let folder = crate::clipper::data::secure_child(&package_root(&app, &project_id)?, &package_id, true)?;
+    if !folder.is_dir() { return Err("Package does not exist".into()); }
+    app.opener().open_path(folder.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
