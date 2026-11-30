@@ -67,7 +67,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const stepKeys = ["confirm_range", "transcribe", "analyze_faces", "analyze_subjects", "preview_ready"];
   const steps = stepKeys.map(stepKey => ({ id: randomUUID(), projectId: id, stepKey, status: "completed",
     progress: 1, startedAt: now, completedAt: now, errorMessage: null,
-    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : null }));
+    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && direct ? { analyzerVersion: "autoflip-v47-stable-split-panels" } : null }));
   const clip = (startSec, endSec) => [{ index: 0, startSec, endSec, segments: [{ orderIndex: 0, startSec, endSec }] }];
   let forbidsBrowser = false;
   try {
@@ -125,7 +125,20 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       // not construct a browser video decoder at all, including on B-free media.
       await evaluate(`(() => {
         const NativeDecoder = globalThis.VideoDecoder;
-        const state = { calls: 0, restore: () => { globalThis.VideoDecoder = NativeDecoder; } };
+        const NativeFrame = globalThis.VideoFrame;
+        const state = { calls: 0, directCrops: 0, canvasFrames: 0, restore: () => {
+          globalThis.VideoDecoder = NativeDecoder;
+          globalThis.VideoFrame = NativeFrame;
+        } };
+        if (${JSON.stringify(direct)}) {
+          globalThis.VideoFrame = new Proxy(NativeFrame, {
+            construct(target, args) {
+              if (args[0] instanceof target && args[1]?.visibleRect) state.directCrops++;
+              if (args[0] instanceof OffscreenCanvas) state.canvasFrames++;
+              return Reflect.construct(target, args);
+            },
+          });
+        }
         globalThis.__clipperFault = state;
         globalThis.VideoDecoder = class extends NativeDecoder {
           constructor(init) { state.calls++; throw new Error("Browser video decoder used by native export"); }
@@ -170,8 +183,13 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         reference ? JSON.stringify(actual) : actual.ids.length + " exact pictures and PTS");
     }
     if (forbidsBrowser) assert.equal(await evaluate("globalThis.__clipperFault.calls"), 0, "Desktop export used browser video decoder");
+    const renderPath = direct ? await evaluate("({ directCrops: globalThis.__clipperFault.directCrops, canvasFrames: globalThis.__clipperFault.canvasFrames })") : null;
+    if (direct) {
+      assert.ok(renderPath.directCrops >= results[0].expectedIds.length, "Direct crop path did not execute for every selected picture");
+      assert.equal(renderPath.canvasFrames, 0, "Direct crop unexpectedly constructed canvas-backed pictures");
+    }
     const receipt = { mode, elapsedSec: Number(elapsed.toFixed(3)), renderedMediaSec: (end - start) * formatIds.length,
-      sourceWidth: width, sourceHeight: height, outputs: results.length, browserVideoDecoderConstructions: forbidsBrowser ? 0 : null,
+      sourceWidth: width, sourceHeight: height, outputs: results.length, renderPath, browserVideoDecoderConstructions: forbidsBrowser ? 0 : null,
       pictureChecks: results.reduce((sum, r) => sum + (r.actual.ids?.length ?? r.actual.frames), 0),
       exportedFiles: mp4Files, persistedExports: persisted.length, results };
     console.log("PASS packaged native frame acceptance", JSON.stringify({ ...receipt, results: undefined }));
