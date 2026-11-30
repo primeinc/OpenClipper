@@ -1,3 +1,4 @@
+import { ExternalLinksSection } from "./settings/external-links-section.component";
 import { PrivateUpdateSection } from "./settings/private-update-section.component";
 import { LocalDiagnosticsSection } from "./settings/local-diagnostics-section.component";
 import { Text, VStack } from "@chakra-ui/react";
@@ -26,6 +27,7 @@ export function ClipperHomeSettingsView() {
 
       <LocalDiagnosticsSection />
       <PrivateUpdateSection />
+      <ExternalLinksSection />
       <TranscriptionSection variant="flat" />
       <FillMetadataAgentPromptSection />
     </VStack>

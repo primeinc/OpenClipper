@@ -1,3 +1,4 @@
+import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import { useState } from "react";
 import { HStack, Text, VStack } from "@chakra-ui/react";
 import type {
@@ -60,7 +61,7 @@ function ExternalKeyLink({
       textDecoration="underline"
       textUnderlineOffset="2px"
     >
-      <span>{children}: {KEY_URLS[provider]}</span>
+      <button type="button" onClick={()=>void openExternalUrl(KEY_URLS[provider]).catch(error=>window.alert(String(error)))}>{children}</button>
     </Text>
   );
 }

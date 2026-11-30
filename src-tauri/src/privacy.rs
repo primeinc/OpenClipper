@@ -1,6 +1,7 @@
 //! Native consent authority for project-scoped external access.
 pub mod cloud;
 mod credentials;
+pub mod external_links;
 use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};

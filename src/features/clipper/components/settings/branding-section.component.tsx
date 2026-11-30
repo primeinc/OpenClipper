@@ -1,3 +1,4 @@
+import { openExternalUrl } from "../../../../shared/utils/open-external-url.util";
 import React, { useCallback, useRef } from "react";
 import { HStack, Text, VStack } from "@chakra-ui/react";
 import { ImagePlus, Trash2 } from "lucide-react";
@@ -59,7 +60,7 @@ function HintLink({ href, children }: { href: string; children: string }) {
       textDecoration="underline"
       textUnderlineOffset="2px"
     >
-      <span>{children} ({href})</span>
+      <button type="button" onClick={()=>void openExternalUrl(href).catch(error=>window.alert(String(error)))}>{children}</button>
     </Text>
   );
 }

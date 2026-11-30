@@ -1,3 +1,4 @@
+import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import React from "react";
 import { HStack, Text, VStack } from "@chakra-ui/react";
 import { CheckCircle2 } from "lucide-react";
@@ -44,7 +45,7 @@ export function ClipperPublishDetailStatus({ item }: ClipperPublishDetailStatusP
           <Text fontSize="sm" color={theme.text.primary} flex={1}>
             Published to {mapPublishPlatformLabel(record.platform, item.formatId)}
           </Text>
-          {record.watchUrl && <Text fontSize="xs" userSelect="text">{record.watchUrl}</Text>}
+          {record.watchUrl && <button type="button" onClick={()=>void openExternalUrl(record.watchUrl!).catch(error=>window.alert(String(error)))}>Open published video</button>}
         </HStack>
       ))}
     </VStack>

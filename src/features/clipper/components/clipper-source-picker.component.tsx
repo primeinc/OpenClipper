@@ -1,3 +1,4 @@
+import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import { useEffect, useId, useRef, useState } from "react";
 import { Box, HStack, Link, Text, VStack } from "@chakra-ui/react";
 import { CheckCircle2, Youtube } from "lucide-react";
@@ -262,7 +263,7 @@ export function ClipperSourcePicker({
             )}
 
             <HStack justify="space-between" flexWrap="wrap" gap={3}>
-              <Text fontSize="xs">Import terms: {YOUTUBE_IMPORT_TERMS}</Text>
+              <Text fontSize="xs"><button type="button" onClick={()=>void openExternalUrl(YOUTUBE_IMPORT_TERMS).catch(error=>window.alert(String(error)))}>Import terms</button></Text>
               {progress ? (
                 <OutlinedActionButton type="button" onClick={() => controller.current?.abort()}>
                   Cancel import
