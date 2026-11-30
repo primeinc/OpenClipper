@@ -30,7 +30,7 @@ pub struct McpToolsCatalog {
     pub sections: Vec<McpToolSection>,
 }
 
-const MCP_INSTRUCTIONS: &str = "Open Clipper MCP (local SQLite, no login). Clipping: list_projects → get_project_transcript → patch_ai_clips. Publish: list_exports → get_export_details → patch_export_social_metadata. Prefer stdio transport in Cursor (not HTTP URL).";
+const MCP_INSTRUCTIONS: &str = "Open Clipper MCP (local SQLite, no login). Clipping: list_projects → get_project_transcript → patch_ai_clips. Publish: list_exports → get_export_details → patch_export_social_metadata. Stdio only; projects are hidden until explicitly enabled in Project privacy. External clients may transmit shared data.";
 
 const PUBLISH_TOOL_NAMES: &[&str] = &[
     "list_exports",

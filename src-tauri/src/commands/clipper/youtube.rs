@@ -123,6 +123,7 @@ pub fn start_clipper_youtube_import(
                         "The Clipper project is unavailable.",
                     ));
                 }
+                crate::privacy::authorize_youtube(&app, &project_id, &cancelled).await.map_err(|error| youtube::ImportError::new("privacy_permission", "authorization", error))?;
                 youtube::check_cancel(&cancelled)?;
                 let work = secure_source_dir(&app, &project_id, true).map_err(|_| {
                     youtube::ImportError::new(

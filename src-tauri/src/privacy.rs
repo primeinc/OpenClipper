@@ -1,0 +1,146 @@
+//! Native consent authority for local MCP clients and YouTube imports.
+use std::{collections::HashMap, sync::{atomic::{AtomicBool, Ordering}, Arc, Weak}};
+use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use crate::storage::{database::LocalDb, repository::{ProjectRepository, RecordRepository}};
+use crate::storage::migrator::m002_shared_workspace::SHARED_WORKSPACE_OWNER_ID;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+const NAMESPACE: &str = "privacy-project-provider-v1";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectPermission {
+    pub enabled: bool,
+    pub remind: bool,
+    revision: String,
+}
+
+impl Default for ProjectPermission {
+    fn default() -> Self {
+        Self { enabled: false, remind: true, revision: String::new() }
+    }
+}
+
+fn key(project_id: &str, provider: &str) -> Result<String, String> {
+    if project_id.is_empty() || project_id.len() > 160 ||
+        !project_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) ||
+        !matches!(provider, "mcp" | "youtube") {
+        return Err("Invalid project or provider".into());
+    }
+    Ok(format!("{project_id}:{provider}"))
+}
+
+pub async fn get_permission(db: &DatabaseConnection, project_id: &str, provider: &str) -> Result<ProjectPermission, String> {
+    let raw = RecordRepository::get(db, NAMESPACE.into(), key(project_id, provider)?)
+        .await.map_err(|e| e.to_string())?;
+    Ok(raw.and_then(|v| serde_json::from_value::<ProjectPermission>(v).ok())
+        .filter(|p| p.enabled && !p.revision.is_empty())
+        .unwrap_or_default())
+}
+
+pub async fn require_mcp(db: &DatabaseConnection, project_id: &str) -> Result<(), String> {
+    if get_permission(db, project_id, "mcp").await?.enabled { Ok(()) }
+    else { Err("MCP access is disabled for this project. Enable it in Project privacy.".into()) }
+}
+
+#[derive(Default)]
+pub struct PrivacyState(tokio::sync::Mutex<HashMap<String, Vec<Weak<AtomicBool>>>>);
+
+#[tauri::command]
+pub async fn get_project_privacy(
+    db: State<'_, LocalDb>, project_id: String, provider: String,
+) -> Result<ProjectPermission, String> {
+    get_permission(&db.database, &project_id, &provider).await
+}
+
+#[tauri::command]
+pub async fn set_project_privacy(
+    db: State<'_, LocalDb>, state: State<'_, PrivacyState>,
+    project_id: String, provider: String, enabled: bool, remind: bool,
+) -> Result<ProjectPermission, String> {
+    let key = key(&project_id, &provider)?;
+    let mut active = state.0.lock().await;
+    let previous = get_permission(&db.database, &project_id, &provider).await?;
+    if enabled {
+        let project = ProjectRepository::get(&db.database, &project_id, SHARED_WORKSPACE_OWNER_ID)
+            .await.map_err(|e| e.to_string())?;
+        if project.as_ref().and_then(|p| p["projectType"].as_str()) != Some("clipper") {
+            return Err("Project unavailable".into());
+        }
+    }
+    let permission = ProjectPermission {
+        enabled,
+        remind: !enabled || !previous.enabled || provider == "mcp" || remind,
+        revision: uuid::Uuid::new_v4().to_string(),
+    };
+    if enabled {
+        RecordRepository::put(&db.database, NAMESPACE.into(), key.clone(), Some(project_id), serde_json::to_value(&permission).map_err(|e| e.to_string())?)
+            .await.map_err(|e| e.to_string())?;
+    } else {
+        RecordRepository::delete(&db.database, NAMESPACE.into(), key.clone())
+            .await.map_err(|e| e.to_string())?;
+    }
+    if let Some(jobs) = active.remove(&key) {
+        for job in jobs.into_iter().filter_map(|w| w.upgrade()) {
+            job.store(true, Ordering::Release);
+        }
+    }
+    Ok(if enabled { permission } else { ProjectPermission::default() })
+}
+
+pub async fn authorize_youtube(app: &AppHandle, project_id: &str, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
+    let db = app.state::<LocalDb>();
+    let state = app.state::<PrivacyState>();
+    let permission = get_permission(&db.database, project_id, "youtube").await?;
+    if !permission.enabled {
+        return Err("YouTube access is disabled for this project. Enable it in Project privacy.".into());
+    }
+    if permission.remind {
+        let app = app.clone();
+        let accepted = tauri::async_runtime::spawn_blocking(move || {
+            app.dialog().message("This import connects to YouTube / Google video servers and sends the requested video ID, your IP address and normal request metadata. Video data is downloaded to your device. Continue?")
+                .title("YouTube privacy confirmation").kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancel).blocking_show()
+        }).await.map_err(|e| e.to_string())?;
+        if !accepted { return Err("YouTube import cancelled.".into()); }
+    }
+    let mut active = state.0.lock().await;
+    if cancelled.load(Ordering::Acquire) || get_permission(&db.database, project_id, "youtube").await? != permission {
+        return Err("YouTube permission changed or import was cancelled.".into());
+    }
+    let jobs = active.entry(key(project_id, "youtube")?).or_default();
+    jobs.retain(|w| w.strong_count() > 0);
+    jobs.push(Arc::downgrade(cancelled));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn defaults_and_provider_scope() {
+        assert!(!ProjectPermission::default().enabled);
+        assert!(ProjectPermission::default().remind);
+        assert_ne!(key("project-a", "mcp").unwrap(), key("project-a", "youtube").unwrap());
+        assert_ne!(key("project-a", "mcp").unwrap(), key("project-b", "mcp").unwrap());
+        for invalid in ["", "../outside", "a:b", "a/b", "a\\b"] { assert!(key(invalid, "mcp").is_err()); }
+        assert!(key("project-a", "other").is_err());
+    }
+
+    #[tokio::test]
+    async fn permission_does_not_inherit_between_projects_or_providers() {
+        let path = std::env::temp_dir().join(format!("privacy-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = crate::storage::database::connect_database_at_path(path.clone()).await.unwrap();
+        let permission = ProjectPermission { enabled: true, remind: true, revision: "test".into() };
+        RecordRepository::put(&db.database, NAMESPACE.into(), key("project-a", "mcp").unwrap(), Some("project-a".into()), serde_json::to_value(permission).unwrap()).await.unwrap();
+        assert!(require_mcp(&db.database, "project-a").await.is_ok());
+        assert!(require_mcp(&db.database, "project-b").await.is_err());
+        assert!(!get_permission(&db.database, "project-a", "youtube").await.unwrap().enabled);
+        RecordRepository::delete(&db.database, NAMESPACE.into(), key("project-a", "mcp").unwrap()).await.unwrap();
+        assert!(require_mcp(&db.database, "project-a").await.is_err());
+        db.database.close().await.unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+}

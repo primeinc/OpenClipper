@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::app::{protocols, window};
 use crate::invoke_handler;
 use crate::storage::database;
@@ -22,6 +20,7 @@ pub fn run() {
     }));
     protocols::register(builder)
         .manage(NativeJobRegistry::default())
+        .manage(crate::privacy::PrivacyState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(invoke_handler!())
@@ -34,7 +33,6 @@ pub fn run() {
             if let Err(error) = recovery {
                 log::warn!("Some staged range files could not be recovered: {error}");
             }
-            let db_for_mcp = Arc::new(local_db.database.clone());
             let db_for_cleanup = local_db.database.clone();
             let app_for_cleanup = app.handle().clone();
             app.manage(local_db);
@@ -67,14 +65,6 @@ pub fn run() {
                     }
                 }
             });
-            let mcp_port = crate::mcp::resolve_mcp_http_port();
-            if let Ok(mcp_http) = tauri::async_runtime::block_on(
-                crate::mcp::start_mcp_http_server(app.handle().clone(), db_for_mcp, mcp_port),
-            ) {
-                app.manage(mcp_http);
-            } else {
-                log::error!("Open Clipper MCP HTTP server failed to start on port {mcp_port}");
-            }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 window::apply_webview_background(&window);

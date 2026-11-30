@@ -1,1 +1,2 @@
 src-tauri/vendor/yt-dlp-ejs/*.js text eol=lf
+src-tauri/resources/models/clipper-vision/*.txt text eol=lf

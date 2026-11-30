@@ -139,7 +139,6 @@ export const ClipperRenderQueue: React.FC<ClipperRenderQueueProps> = ({
           title="Render complete"
           description={completeDescription}
           onOpenFolder={onOpenFolder}
-          onGoToPublish={handleGoToPublish}
         />
         <ClipperExportHistoryList exports={completedExports} projectId={projectId} />
       </VStack>

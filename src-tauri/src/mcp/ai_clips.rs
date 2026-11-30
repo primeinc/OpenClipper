@@ -264,6 +264,11 @@ pub async fn list_projects_response(
     let summaries = ProjectRepository::list_summaries(database, Some("clipper"))
         .await
         .map_err(|e| e.to_string())?;
+    let mut allowed = Vec::new();
+    for summary in summaries {
+        if crate::privacy::get_permission(database, &summary.id, "mcp").await?.enabled { allowed.push(summary); }
+    }
+    let summaries = allowed;
     let total = summaries.len();
     let skip = params.skip as usize;
     let rows = params.rows.max(1) as usize;

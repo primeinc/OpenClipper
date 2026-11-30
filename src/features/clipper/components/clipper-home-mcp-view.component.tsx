@@ -7,7 +7,6 @@ import { AppLoader } from "../../../shared/components/app-loader.component";
 import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
 import { appToast } from "../../../shared/utils/toast.service";
 import {
-  getOpenClipperMcpHttpUrl,
   getOpenClipperMcpPath,
 } from "../persistence/clipper-export-db-api.util";
 import { buildMcpConfigSnippet } from "../persistence/clipper-export-social.util";
@@ -147,7 +146,6 @@ export function ClipperHomeMcpView() {
   const { theme, mode } = useTheme();
   const panelBg = mode === "dark" ? theme.background.card : "gray.50";
   const [catalog, setCatalog] = useState<McpToolsCatalog | null>(null);
-  const [httpUrl, setHttpUrl] = useState<string>("");
   const [stdioPath, setStdioPath] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -159,19 +157,14 @@ export function ClipperHomeMcpView() {
       setLoading(true);
       setError(null);
       try {
-        const [catalogResult, url, path] = await Promise.allSettled([
+        const [catalogResult, path] = await Promise.allSettled([
           fetchOpenClipperMcpToolsCatalog(),
-          getOpenClipperMcpHttpUrl(),
           getOpenClipperMcpPath(),
         ]);
         if (cancelled) return;
         if (catalogResult.status === "rejected") throw catalogResult.reason;
         setCatalog(catalogResult.value);
-        setHttpUrl(url.status === "fulfilled" ? url.value : "");
         setStdioPath(path.status === "fulfilled" ? path.value : "");
-        if (url.status === "rejected") {
-          appToast.warning("Local HTTP server unavailable", String(url.reason));
-        }
       } catch (loadError) {
         if (cancelled) return;
         setError(loadError instanceof Error ? loadError.message : "Failed to load MCP catalog");
@@ -188,7 +181,7 @@ export function ClipperHomeMcpView() {
     };
   }, []);
 
-  const configSnippet = buildMcpConfigSnippet({ httpUrl: httpUrl || undefined, stdioPath: stdioPath || undefined });
+  const configSnippet = buildMcpConfigSnippet({ stdioPath: stdioPath || undefined });
 
   const handleCopy = useCallback(async (value: string, label: string) => {
     try {
@@ -240,26 +233,8 @@ export function ClipperHomeMcpView() {
           <Text fontWeight="semibold" color={theme.text.primary}>
             Connection
           </Text>
+          <Text fontSize="sm">No HTTP listener. External MCP clients can read transcripts and write metadata only for projects you explicitly enable in Project privacy. Clients may send shared data to remote services independently of this app.</Text>
           <VStack align="stretch" gap={2}>
-            <HStack justify="space-between" align="start" gap={3}>
-              <VStack align="start" gap={0.5} minW={0}>
-                <Text fontSize="sm" color={theme.text.muted}>
-                  HTTP URL
-                </Text>
-                <Text fontFamily="mono" fontSize="sm" color={theme.text.primary} wordBreak="break-all">
-                  {httpUrl || "Unavailable"}
-                </Text>
-              </VStack>
-              {httpUrl ? (
-                <OutlinedActionButton
-                  startIcon={<Copy size={14} />}
-                  onClick={() => void handleCopy(httpUrl, "HTTP URL")}
-                  whiteSpace="nowrap"
-                >
-                  Copy
-                </OutlinedActionButton>
-              ) : null}
-            </HStack>
             <HStack justify="space-between" align="start" gap={3}>
               <VStack align="start" gap={0.5} minW={0}>
                 <Text fontSize="sm" color={theme.text.muted}>

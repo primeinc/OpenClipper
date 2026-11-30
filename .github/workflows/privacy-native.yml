@@ -170,3 +170,4 @@ jobs:
           path: ${{ env.PREVIEW_OUTPUT }}
           if-no-files-found: error
           retention-days: 7
+# Verify byte-identical labels and project-scoped native permissions.

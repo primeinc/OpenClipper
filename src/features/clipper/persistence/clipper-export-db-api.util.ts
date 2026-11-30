@@ -80,7 +80,7 @@ export async function getOpenClipperMcpPath(): Promise<string> {
 }
 
 export async function getOpenClipperMcpHttpUrl(): Promise<string> {
-  return invoke<string>("get_open_clipper_mcp_http_url");
+  throw new Error("HTTP MCP is not available in the privacy edition. Use stdio.");
 }
 
 export async function upsertClipperExport(

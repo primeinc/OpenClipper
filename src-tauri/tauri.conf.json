@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Open Clipper",
+  "productName": "Open Clipper Privacy",
   "version": "26.11.7",
-  "identifier": "com.openclipper.app",
+  "identifier": "com.openclipper.privacy",
   "build": {
     "beforeDevCommand": "npm run dev:tauri",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Open Clipper",
+        "title": "Open Clipper Privacy",
         "width": 1100,
         "height": 700,
         "minWidth": 1100,
