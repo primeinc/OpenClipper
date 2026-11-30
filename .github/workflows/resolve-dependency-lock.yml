@@ -1,4 +1,4 @@
-name: Resolve inherited native security advisories
+name: Resolve remaining native security advisories
 on:
   push:
     branches: [repair/dependency-lock]
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   resolve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -19,35 +19,24 @@ jobs:
         with:
           tool: cargo-audit@0.23.0
           fallback: cargo-install
-      - name: Resolve compatible upgrades only
+      - name: Resolve exact security fixes with Cargo
         shell: bash
         working-directory: src-tauri
         run: |
           set -uo pipefail
-          groups=(
-            "cookie" "ctutils" "h2" "quinn-proto quinn-udp" "rmcp" "rustls rustls-webpki webpki-root-certs webpki-roots" "url"
-            "arrow arrow-arith arrow-array arrow-buffer arrow-cast arrow-data arrow-ord arrow-row arrow-schema arrow-select arrow-string"
-            "event-listener" "rustix@1.1.4" "tokio" "async-executor" "chacha20@0.10.1"
-            "sqlx sqlx-core sqlx-macros sqlx-macros-core sqlx-mysql sqlx-postgres sqlx-sqlite"
-            "rust_decimal" "tauri-plugin-updater"
-          )
-          for group in "${groups[@]}"; do
-            read -ra packages <<< "$group"
-            args=()
-            for name in "${packages[@]}"; do args+=(-p "$name"); done
-            echo "RESOLVE_GROUP=$group"
-            if cargo update "${args[@]}"; then
-              echo "RESOLVE_OK=$group"
-            else
-              echo "RESOLVE_BLOCKED=$group"
-            fi
-          done
+          resolve() {
+            echo "RESOLVE_GROUP=$*"
+            if cargo update "$@"; then echo "RESOLVE_OK=$*"; else echo "RESOLVE_BLOCKED=$*"; fi
+          }
+          resolve -p libsqlite3-sys --precise 0.39.0
+          resolve -p rustls -p rustls-webpki -p webpki-root-certs -p webpki-roots@1.0.8
+          resolve -p url --precise 2.5.9
+          resolve -p tauri-plugin-updater --precise 2.14.1
           cargo metadata --locked --no-deps --format-version 1 >/dev/null
-      - name: Identify reachable Windows package versions
+      - name: Reachable Windows packages
         working-directory: src-tauri
         run: |
-          cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build --prefix none --format '{p}' | sort -u > "$RUNNER_TEMP/windows-tree.txt"
-          cat "$RUNNER_TEMP/windows-tree.txt"
+          cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build --prefix none --format '{p}' | sort -u
       - name: Re-audit exact lock
         working-directory: src-tauri
         run: cargo audit --file Cargo.lock --deny warnings
