@@ -1,0 +1,30 @@
+name: Privacy dependency cleanup plan
+on:
+  push:
+    branches: [privacy/remove-vendor-surfaces]
+    paths: ['.github/workflows/privacy-dependency-plan.yml']
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --strict-allow-scripts
+      - name: Compute minimal locked npm removal
+        shell: pwsh
+        run: |
+          Copy-Item package-lock.json before-lock.json
+          npm uninstall --package-lock-only --ignore-scripts --no-audit --no-fund @sentry/react @sentry/bundler-plugins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --input-type=module -e "import fs from 'node:fs'; const a=JSON.parse(fs.readFileSync('before-lock.json')); const b=JSON.parse(fs.readFileSync('package-lock.json')); console.log('LOCK_REMOVED='+JSON.stringify(Object.keys(a.packages).filter(k=>!Object.hasOwn(b.packages,k)))); console.log('LOCK_CHANGED='+JSON.stringify(Object.entries(b.packages).filter(([k,v])=>JSON.stringify(a.packages[k])!==JSON.stringify(v)))); console.log('LOCK_ROOT_KEYS='+JSON.stringify(Object.keys(b)));"
+      - name: Enumerate reachable application modules
+        run: node scripts/privacy-module-graph.mjs
