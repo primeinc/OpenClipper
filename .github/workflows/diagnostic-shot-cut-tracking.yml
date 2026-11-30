@@ -19,6 +19,15 @@ jobs:
             artifact: "15427393445"
             digest: a22d994d45579d0b3c951177a047590118cb908c8ce4ce4e8757ffa3764b6fb4
             baseline: ""
+            legacy: ""
+            backend: ""
+          - label: old-native
+            revision: 52a1b3004e5d613b7e6677b2ec9a4c4a9c766455
+            artifact: "15410580559"
+            digest: 1f343096eacd3f17970ca20d2fd8f99351639f55a3d5c19c1562ce08227282e1
+            baseline: "1"
+            legacy: "1"
+            backend: "ort"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -73,6 +82,8 @@ jobs:
           CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-subject-follow-cut
           CLIPPER_CHECK_PLAYBACK: "1"
           CLIPPER_PAN_BASELINE: ${{ matrix.baseline }}
+          CLIPPER_LEGACY_TRACKING_CACHE: ${{ matrix.legacy }}
+          CLIPPER_VISION_BACKEND: ${{ matrix.backend }}
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/pan-proof
           EXPECTED_REVISION: ${{ matrix.revision }}
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT" "$env:EXPECTED_REVISION"
