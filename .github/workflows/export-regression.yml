@@ -49,6 +49,16 @@ jobs:
           CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
         run: node scripts/smoke-render.mjs
+      - name: Build isolated WebView2 test host
+        shell: pwsh
+        run: dotnet build scripts/webview2-smoke/WebView2Smoke.csproj -c Release -o "$env:RUNNER_TEMP/webview2-smoke"
+      - name: Real Windows WebView2 media regression
+        shell: pwsh
+        env:
+          CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
+        run: |
+          $env:CLIPPER_WEBVIEW2_SMOKE_HOST = "$env:RUNNER_TEMP/webview2-smoke/WebView2Smoke.exe"
+          node scripts/smoke-render.mjs
 
   native-trim:
     runs-on: ubuntu-24.04

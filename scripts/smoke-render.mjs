@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createServer as createTcpServer } from "node:net";
 import assert from "node:assert/strict";
 
 const temporary = await mkdtemp(join(tmpdir(), "clipper-webcodecs-"));
@@ -63,19 +64,47 @@ try {
     preview: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "warn" });
   const port = server.httpServer.address().port;
   const profile = join(temporary, "edge-profile");
-  browser = spawn(process.env.EDGE_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
-    "--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync",
-    "--autoplay-policy=no-user-gesture-required", `http://127.0.0.1:${port}/__smoke`,
-  ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  const webviewHost = process.env.CLIPPER_WEBVIEW2_SMOKE_HOST;
+  const url = `http://127.0.0.1:${port}/__smoke`;
+  let debugPort;
+  if (webviewHost) {
+    // A test-only CDP port, bound to loopback, for the real WebView2 runtime.
+    const tcp = createTcpServer();
+    await new Promise((resolve, reject) => {
+      tcp.once("error", reject);
+      tcp.listen(0, "127.0.0.1", resolve);
+    });
+    debugPort = tcp.address().port;
+    await new Promise((resolve, reject) => tcp.close(error => error ? reject(error) : resolve()));
+    browser = spawn(webviewHost, [url, profile, String(debugPort)], {
+      windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    });
+    browser.stdout.on("data", chunk => process.stdout.write(chunk));
+  } else {
+    browser = spawn(process.env.EDGE_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
+      "--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+      "--autoplay-policy=no-user-gesture-required", url,
+    ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  }
   let browserErrors = "";
   browser.stderr.on("data", chunk => { browserErrors = (browserErrors + chunk.toString()).slice(-16000); });
-  browser.on("exit", (code, signal) => { if (code) console.error("Edge exited", code, signal, browserErrors); });
-  let debugPort;
+  browser.on("exit", (code, signal) => { if (code) console.error("Browser host exited", code, signal, browserErrors); });
+  let target;
   for (let i = 0; i < 150; i++) {
-    try { debugPort = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]); break; } catch { await delay(200); }
+    if (browser.exitCode !== null) throw new Error("Browser host exited: " + browserErrors);
+    try {
+      if (!debugPort) debugPort = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
+      if (webviewHost) {
+        const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+        target = targets.find(t => t.type === "page" && t.url === url && t.webSocketDebuggerUrl);
+      } else if (debugPort) {
+        target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(url)}`, { method: "PUT", signal: AbortSignal.timeout(1000) })).json();
+      }
+      if (target?.webSocketDebuggerUrl) break;
+    } catch { /* Wait for the isolated browser target to become available. */ }
+    await delay(200);
   }
-  assert.ok(debugPort, "Edge did not start its isolated debugging session");
-  const target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(`http://127.0.0.1:${port}/__smoke`)}`, { method: "PUT" })).json();
+  assert.ok(target?.webSocketDebuggerUrl, "Browser did not start its isolated debugging session: " + browserErrors);
   socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, reject) => { socket.addEventListener("open", r, { once: true }); socket.addEventListener("error", reject, { once: true }); });
   let sequence = 0;
@@ -288,10 +317,14 @@ try {
   // The finally block owns teardown; do not await a reply from a closed browser.
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ id: 999999, method: "Browser.close" }));
+    if (!process.env.CLIPPER_WEBVIEW2_SMOKE_HOST) socket.send(JSON.stringify({ id: 999999, method: "Browser.close" }));
     await delay(500);
   }
   socket?.close();
+  if (process.env.CLIPPER_WEBVIEW2_SMOKE_HOST && browser?.stdin?.writable) {
+    browser.stdin.end("close\n");
+    for (let i = 0; i < 25 && browser.exitCode === null; i++) await delay(200);
+  }
   if (browser && browser.exitCode === null) browser.kill();
   if (server) await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
   // Only this script's unique mkdtemp directory is removed.
