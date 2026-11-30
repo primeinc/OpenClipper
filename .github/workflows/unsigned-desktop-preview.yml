@@ -54,7 +54,7 @@ jobs:
             }
           }
       - name: Install locked JavaScript dependencies
-        run: npm ci
+        run: npm ci --strict-allow-scripts
       - name: Stage the documented vocals-isolation runtime
         shell: pwsh
         run: |
@@ -158,10 +158,6 @@ jobs:
           New-Item -ItemType Directory -Force "$out/resources/models" | Out-Null
           Copy-Item src-tauri/resources/models/clipper-vision "$out/resources/models/" -Recurse
           Copy-Item src-tauri/resources/youtube-import "$out/resources/" -Recurse
-          Copy-Item third_party/onnxruntime-directml/1.23.0/runtimes/win-x64/native/DirectML.dll $out -Force
-          if (Test-Path third_party/onnxruntime-directml/1.23.0/runtimes/win-x64/native/onnxruntime_providers_shared.dll) {
-            Copy-Item third_party/onnxruntime-directml/1.23.0/runtimes/win-x64/native/onnxruntime_providers_shared.dll $out -Force
-          }
           Copy-Item LICENSE $out
           git rev-parse HEAD > "$out/source-revision.txt"
           Get-FileHash "$out/open-clipper.exe" -Algorithm SHA256 | Format-List

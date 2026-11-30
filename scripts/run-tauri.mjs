@@ -139,7 +139,7 @@ if (hasUpdaterConfig) {
 
 const tauriArgs = [mode];
 
-if (mode === "build") {
+if (mode === "build" && !skipsBundle) {
   warnIfReleaseVersionWasNotPrepared();
 }
 

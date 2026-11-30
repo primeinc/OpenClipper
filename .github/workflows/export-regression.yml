@@ -21,12 +21,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Install locked dependencies
         id: deps
-        run: npm ci
+        run: npm ci --strict-allow-scripts
       - name: Audit locked JavaScript dependencies
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npm audit --audit-level=low
