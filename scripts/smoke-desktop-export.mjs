@@ -16,7 +16,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const source = join(directory, id + "-numbered.mp4");
   const destination = join(directory, id + "-exported.mp4");
   const ids = Array.from({ length: 180 }, (_, i) => i);
-  makeIdentityVideo(source, ids);
+  makeIdentityVideo(source, ids, { bFrames: mode === "negative-control-monotonic-future" ? 0 : 3 });
   assertFrameTimeline(readFrameTimeline(source, 8), ids, ids.map(i => i / 30), "desktop fixture");
   const now = new Date().toISOString();
   const project = {
@@ -76,6 +76,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       await evaluate(`(() => {
         const futureMode = ${JSON.stringify(futureMode)};
         const terminalMode = ${JSON.stringify(terminalMode)};
+        const maskTimestamp = ${JSON.stringify(mode === "negative-control-masked-future")};
         const futureFrame = futureMode ? new VideoFrame(
           Uint8Array.from(atob(${JSON.stringify(futureBytes)}), c => c.charCodeAt(0)),
           { format: "RGBA", codedWidth: 320, codedHeight: 180, displayWidth: 1280, displayHeight: 720,
@@ -94,8 +95,10 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
                   state.injected = true;
                   state.injectionCount++;
                   state.swappedPts = [futureFrame.timestamp, frame.timestamp];
+                  const substitute = maskTimestamp ? new VideoFrame(futureFrame, { timestamp: frame.timestamp, duration: frame.duration ?? undefined }) : futureFrame.clone();
+                  state.deliveredPts = substitute.timestamp;
                   frame.close();
-                  init.output(futureFrame.clone());
+                  init.output(substitute);
                 } else held = frame;
                 return;
               }
@@ -158,8 +161,11 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     const actual = readFrameTimeline(destination, 8);
     const expectedPts = selected.map(i => Math.max(0, i / 30 - .705));
     if (mode.startsWith("negative-control")) {
-      const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
+      const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts, deliveredPts: __clipperFault.deliveredPts})");
       assert.equal(fault.injected, true, "Real decoder fault was not injected");
+      if (mode === "negative-control-masked-future") assert.equal(fault.deliveredPts, fault.swappedPts[1]);
+      if (mode === "negative-control-monotonic-future") assert.equal(fault.deliveredPts, fault.swappedPts[0]);
+      assert.ok(!fault.preferences.includes("prefer-software"), "Unexpected recovery: " + JSON.stringify(fault));
       assert.throws(() => assertFrameTimeline(actual, selected, expectedPts, "old packaged SELECT / EXPORT"), /Wrong frame content/);
       const first = actual.ids.findIndex((id, i) => id !== selected[i]);
       if (mode.endsWith("-future")) {
@@ -167,7 +173,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         assert.ok(actual.ids.filter(id => id === 62).length === 2, "Future picture was not duplicated later");
         assert.equal(selected[first], 32);
       }
-      console.log("PASS old packaged negative control: genuine future-picture inversion caught", JSON.stringify({
+      console.log("PASS residual negative control: wrong picture persisted by current package", JSON.stringify({
         expected: selected.slice(first - 2, first + 5), actual: actual.ids.slice(first - 2, first + 5),
         outputIndex: first, fault,
       }));
