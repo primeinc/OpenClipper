@@ -41,6 +41,15 @@ try {
   ], { input: raw, windowsHide: true });
   assert.equal(identityFixture.status, 0, identityFixture.stderr?.toString());
   const identityEncoded = (await readFile(identityFile)).toString("base64");
+  // A genuine VFR source: omit every fourth frame without changing presentation time.
+  const vfrFile = join(temporary, "frame-identity-vfr.mp4");
+  const vfrFixture = spawnSync("ffmpeg", [
+    "-hide_banner", "-loglevel", "error", "-i", identityFile,
+    "-vf", "select='not(eq(mod(n,4),2))'", "-fps_mode", "vfr",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "3", "-g", "36", "-sc_threshold", "0", vfrFile,
+  ], { windowsHide: true });
+  assert.equal(vfrFixture.status, 0, vfrFixture.stderr?.toString());
+  const vfrEncoded = (await readFile(vfrFile)).toString("base64");
   const nativeTrimEncoded = process.env.CLIPPER_NATIVE_TRIM_FIXTURE
     ? (await readFile(process.env.CLIPPER_NATIVE_TRIM_FIXTURE)).toString("base64") : null;
   const outDir = join(temporary, "dist");
@@ -163,7 +172,7 @@ try {
     const format = { id: 'youtube', platform: 'youtube', aspectId: '16-9', mode: 'crop' };
     const identityBytes = Uint8Array.from(atob(${JSON.stringify(identityEncoded)}), c => c.charCodeAt(0));
     const identitySource = new File([identityBytes], 'frame-identity.mp4', { type: 'video/mp4' });
-    const renderIdentity = async (decode, encode, formatDef, nativeHandoff = false) => {
+    const renderIdentity = async (decode, encode, formatDef, scenario = "stitched") => {
       console.log("SMOKE", "stream export", formatDef.id, decode, encode);
       const identitySettings = structuredClone(settings);
       identitySettings.formats.decodeAcceleration = decode;
@@ -182,20 +191,24 @@ try {
           diskBytes.set(data, position);
         },
       });
-      const source = nativeHandoff
+      const source = scenario === "native"
         ? new File([Uint8Array.from(atob(${JSON.stringify(nativeTrimEncoded)}), c => c.charCodeAt(0))],
           'native-trim.mp4', { type: 'video/mp4' })
-        : identitySource;
+        : scenario === "vfr"
+          ? new File([Uint8Array.from(atob(${JSON.stringify(vfrEncoded)}), c => c.charCodeAt(0))],
+            'frame-identity-vfr.mp4', { type: 'video/mp4' })
+          : identitySource;
       const identityResult = await renderClipperFormat(source, formatDef, {
         ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: true,
       }, {
-        clipWindow: { segments: nativeHandoff ? [{ startSec: 0, endSec: 0.495 }]
+        clipWindow: { segments: scenario === "native" ? [{ startSec: 0, endSec: 0.495 }]
+          : scenario === "vfr" ? [{ startSec: 0, endSec: 1.2 }]
           : [{ startSec: 0.105, endSec: 0.495 }, { startSec: 0.705, endSec: 1.095 }] },
         outputSink,
         onDiagnostics: d => identityDiagnostics.push(d),
       });
       if (identityResult.kind !== 'disk-encoded') throw new Error('Stream export did not finalize');
-      return { formatId: formatDef.id, decode, encode, nativeHandoff, mp4Bytes: Array.from(diskBytes),
+      return { formatId: formatDef.id, decode, encode, scenario, mp4Bytes: Array.from(diskBytes),
         codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences };
     };
     const frameOrders = [];
@@ -207,8 +220,9 @@ try {
     frameOrders.push(...await Promise.all(CLIPPER_FORMAT_DEFS.filter(f => f.isDefaultEnabled)
       .map(f => renderIdentity('no-preference', 'no-preference', f))));
     if (${JSON.stringify(nativeTrimEncoded !== null)}) {
-      frameOrders.push(await renderIdentity('no-preference', 'no-preference', format, true));
+      frameOrders.push(await renderIdentity('no-preference', 'no-preference', format, 'native'));
     }
+    frameOrders.push(await renderIdentity('no-preference', 'no-preference', format, 'vfr'));
     console.log("SMOKE", "memory export and audio checks");
     const diagnostics = [];
     const result = await renderClipperFormat(file, format, context, {
@@ -267,12 +281,15 @@ try {
   assert.ok(Math.abs(value.duration - 0.8) < 0.08, `Incorrect stitched duration: ${value.duration}`);
   assert.deepEqual(value.sampleSizes, ["1280x720"]);
   const stitchedIds = [...Array.from({ length: 12 }, (_, i) => i + 3), ...Array.from({ length: 12 }, (_, i) => i + 21)];
-  assert.equal(value.frameOrders.filter(order => order.nativeHandoff).length, nativeTrimEncoded === null ? 0 : 1);
+  assert.equal(value.frameOrders.filter(order => order.scenario === "native").length, nativeTrimEncoded === null ? 0 : 1);
+  assert.equal(value.frameOrders.filter(order => order.scenario === "vfr").length, 1);
   for (const [index, order] of value.frameOrders.entries()) {
-    const expectedIds = order.nativeHandoff ? Array.from({ length: 15 }, (_, i) => i) : stitchedIds;
-    const expectedPts = expectedIds.map(id => order.nativeHandoff ? id / 30
+    const expectedIds = order.scenario === "native" ? Array.from({ length: 15 }, (_, i) => i)
+      : order.scenario === "vfr" ? Array.from({ length: 36 }, (_, i) => i).filter(i => i % 4 !== 2)
+      : stitchedIds;
+    const expectedPts = expectedIds.map(id => order.scenario !== "stitched" ? id / 30
       : id < 21 ? Math.max(0, id / 30 - 0.105) : 0.39 + Math.max(0, id / 30 - 0.705));
-    const label = `${order.formatId}: ${order.decode}/${order.encode}`;
+    const label = `${order.scenario}/${order.formatId}: ${order.decode}/${order.encode}`;
     const file = join(temporary, `identity-export-${index}.mp4`);
     await writeFile(file, Buffer.from(order.mp4Bytes));
     delete order.mp4Bytes;
