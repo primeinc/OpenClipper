@@ -185,7 +185,7 @@ jobs:
       - name: Verify packaged SELECT and EXPORT with independent frame oracle
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "recover-inversion"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "recover-future"
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
