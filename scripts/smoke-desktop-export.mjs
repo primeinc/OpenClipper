@@ -19,6 +19,7 @@ const CASES = {
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
+  "native-pan-no-ctts": { pan: true, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-sar": { pan: true, sar: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   clean: {},
   "native-bframes": {},
@@ -55,7 +56,9 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     start = 0;
     end = duration;
   } else if (pan) {
-    makePanVideo(source, frameCount, sar);
+    const pristine = noCtts ? source + ".pristine.mp4" : source;
+    makePanVideo(pristine, frameCount, sar);
+    if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30;
     start = .705;
     end = duration - .705;

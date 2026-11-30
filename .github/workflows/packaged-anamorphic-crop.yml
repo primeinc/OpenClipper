@@ -70,7 +70,7 @@ jobs:
         shell: pwsh
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-pan,native-pan-sar
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-pan-no-ctts
           CLIPPER_LEGACY_TRACKING_CACHE: "1"
           CLIPPER_CHECK_PREVIEW: "1"
           CLIPPER_DIAG_SAR_CANVAS: "1"
