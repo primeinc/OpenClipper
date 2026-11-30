@@ -102,7 +102,9 @@ try {
   let hostReady = false;
   let sequence = 0;
   const requests = new Map();
+  const runtimeExceptions = [];
   const handleResponse = (message) => {
+    if (message.method === "Runtime.exceptionThrown") runtimeExceptions.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
     const pending = requests.get(message.id);
     if (pending) { requests.delete(message.id); pending(message); }
     if (message.method === "Runtime.consoleAPICalled" && message.params.args[0]?.value === "SMOKE") {
@@ -177,7 +179,7 @@ try {
     if (state.result.value) { pageReady = true; break; }
     await delay(100);
   }
-  assert.ok(pageReady, "Built smoke entry failed to load: " + browserErrors);
+  assert.ok(pageReady, "Built smoke entry failed to load: " + runtimeExceptions.join("\n") + "\n" + browserErrors);
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
     console.log("SMOKE", "loading export modules");
     const { renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig, CLIPPER_FORMAT_DEFS,

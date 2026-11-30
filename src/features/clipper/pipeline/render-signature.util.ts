@@ -12,6 +12,8 @@ type RenderSignatureSession = Pick<
 >;
 
 const PARTS_OVERLAY_CAPTION_LAYOUT_VERSION = 1;
+// Re-render outputs produced before the decoder timeline repair, even when all user settings match.
+const FRAME_TIMELINE_VERSION = 2;
 
 /**
  * cyrb53 — 53-bit non-cryptographic hash. A collision would make "skip already exported"
@@ -44,6 +46,7 @@ export function computeClipRenderSignature(
 ): string {
   return cyrb53(
     JSON.stringify([
+      FRAME_TIMELINE_VERSION,
       settings.captions,
       settings.branding,
       settings.audio,

@@ -106,9 +106,18 @@ function vendorChunk(id: string): string | undefined {
   if (/\/node_modules\/(?:@zag-js|@floating-ui)\//.test(module)) return "ui-primitives";
   if (/\/node_modules\/(?:@chakra-ui|@ark-ui|@emotion)\//.test(module)) return "ui-system";
   if (module.includes("/node_modules/zod/")) return "validation";
-  if (/\/node_modules\/mediabunny\/dist\/modules\/src\/codec-data\.js$/.test(module)) return "media-codecs";
-  if (/\/node_modules\/mediabunny\/dist\/modules\/src\/(?:sample|source|target|reader|writer)\.js$/.test(module)) {
-    return "media-primitives";
+  // Mediabunny 1.66.2 has a 31-module strongly connected decoder/input
+  // component. Never split codec-data from source/reader: the resulting
+  // circular Rollup chunks fail at browser module initialization.
+  const media = module.split("/node_modules/mediabunny/dist/modules/")[1];
+  if (media) {
+    if (media.startsWith("shared/") || /^(?:src\/(?:demuxer|metadata|misc|logging|node|packet|pcm|resample|sample|segmented-input|subtitles|version|target|writer)\.js|src\/(?:hls\/hls-misc|isobmff\/isobmff-misc|matroska\/matroska-misc|mpeg-ts\/mpeg-ts-misc)\.js)$/.test(media)) {
+      return "media-primitives";
+    }
+    if (/^src\/(?:adts\/(?:adts-demuxer|adts-reader)|aes|codec-data|codec|custom-coder|decode|encode|flac\/(?:flac-demuxer|flac-misc)|hls\/(?:hls-demuxer|hls-segmented-input)|id3|input-format|input-track|input|isobmff\/(?:isobmff-demuxer|isobmff-reader)|matroska\/(?:ebml|matroska-demuxer)|media-sink|media-source|mp3\/(?:mp3-demuxer|mp3-reader)|mpeg-ts\/mpeg-ts-demuxer|ogg\/(?:ogg-demuxer|ogg-misc|ogg-reader)|reader|source|wave\/wave-demuxer)\.js$/.test(media)) {
+      return "media-decode";
+    }
+    return "media-output";
   }
   return undefined;
 }
