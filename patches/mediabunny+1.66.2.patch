@@ -1,0 +1,112 @@
+diff --git a/node_modules/mediabunny/dist/modules/src/media-sink.js b/node_modules/mediabunny/dist/modules/src/media-sink.js
+--- a/node_modules/mediabunny/dist/modules/src/media-sink.js
++++ b/node_modules/mediabunny/dist/modules/src/media-sink.js
+@@ -764,2 +764,5 @@
+-        this.inputTimestamps = []; // Timestamps input into the decoder, sorted.
+-        this.sampleQueue = []; // Safari-specific thing, check usage.
++        this.inputTimestamps = []; // Timestamps input into the decoder, sorted.
++        this.lastInputTimestamp = -Infinity;
++        this.hasReorderedPresentationTimestamps = false;
++        this.lastPresentedTimestamp = -Infinity;
++        this.sampleQueue = []; // Safari-specific thing, check usage.
+@@ -922,4 +922,13 @@
+-                const shownFrameCount = countShownVideoFrames(this.codec, packet.data);
+-                for (let i = 0; i < shownFrameCount; i++) {
+-                    insertSorted(this.inputTimestamps, packet.timestamp, x => x);
+-                }
++                const shownFrameCount = countShownVideoFrames(this.codec, packet.data);
++                if (shownFrameCount > 0) {
++                    if (packet.timestamp < this.lastInputTimestamp) {
++                        this.hasReorderedPresentationTimestamps = true;
++                    }
++                    if (this.hasReorderedPresentationTimestamps && packet.timestamp < this.lastPresentedTimestamp - 0.000001) {
++                        throw Object.assign(new Error('Video decoder presented a future frame before its predecessor was submitted.'), { name: 'FrameTimelineError' });
++                    }
++                    this.lastInputTimestamp = packet.timestamp;
++                }
++                for (let i = 0; i < shownFrameCount; i++) {
++                    insertSorted(this.inputTimestamps, packet.timestamp, x => x);
++                }
+@@ -1139,3 +1139,11 @@
+-            assert(timestamp !== undefined);
+-            sample.setTimestamp(timestamp);
+-            this.finalizeAndEmitSample(sample);
++            assert(timestamp !== undefined);
++            // With genuine reordered packet PTS, the next native picture must match
++            // that PTS. Never disguise an omitted or premature picture by relabeling it.
++            // For missing-ctts monotonic packet PTS, retain the upstream order repair.
++            if (this.hasReorderedPresentationTimestamps && Math.abs(sample.timestamp - timestamp) > 0.000001) {
++                sample.close();
++                throw Object.assign(new Error(`Video decoder frame timeline mismatch: expected ${timestamp}, got ${sample.timestamp}`), { name: 'FrameTimelineError' });
++            }
++            sample.setTimestamp(timestamp);
++            this.lastPresentedTimestamp = timestamp;
++            this.finalizeAndEmitSample(sample);
+@@ -1251,2 +1251,7 @@
+-            this.inputTimestamps.length = 0;
+-            this.colorQueue.forEach(x => x.close());
++            if (this.hasReorderedPresentationTimestamps && this.inputTimestamps.length > 0) {
++                throw Object.assign(new Error('Video decoder omitted one or more presented frames at flush.'), { name: 'FrameTimelineError' });
++            }
++            this.inputTimestamps.length = 0;
++            this.lastInputTimestamp = -Infinity;
++            this.lastPresentedTimestamp = -Infinity;
++            this.colorQueue.forEach(x => x.close());
+diff --git a/node_modules/mediabunny/src/media-sink.ts b/node_modules/mediabunny/src/media-sink.ts
+--- a/node_modules/mediabunny/src/media-sink.ts
++++ b/node_modules/mediabunny/src/media-sink.ts
+@@ -999,2 +999,5 @@
+-	inputTimestamps: number[] = []; // Timestamps input into the decoder, sorted.
+-	sampleQueue: VideoSample[] = []; // Safari-specific thing, check usage.
++	inputTimestamps: number[] = []; // Timestamps input into the decoder, sorted.
++	lastInputTimestamp = -Infinity;
++	hasReorderedPresentationTimestamps = false;
++	lastPresentedTimestamp = -Infinity;
++	sampleQueue: VideoSample[] = []; // Safari-specific thing, check usage.
+@@ -1186,4 +1186,13 @@
+-				const shownFrameCount = countShownVideoFrames(this.codec, packet.data);
+-				for (let i = 0; i < shownFrameCount; i++) {
+-					insertSorted(this.inputTimestamps, packet.timestamp, x => x);
+-				}
++				const shownFrameCount = countShownVideoFrames(this.codec, packet.data);
++				if (shownFrameCount > 0) {
++					if (packet.timestamp < this.lastInputTimestamp) {
++						this.hasReorderedPresentationTimestamps = true;
++					}
++					if (this.hasReorderedPresentationTimestamps && packet.timestamp < this.lastPresentedTimestamp - 0.000001) {
++						throw Object.assign(new Error('Video decoder presented a future frame before its predecessor was submitted.'), { name: 'FrameTimelineError' });
++					}
++					this.lastInputTimestamp = packet.timestamp;
++				}
++				for (let i = 0; i < shownFrameCount; i++) {
++					insertSorted(this.inputTimestamps, packet.timestamp, x => x);
++				}
+@@ -1431,4 +1431,12 @@
+-			assert(timestamp !== undefined);
+-
+-			sample.setTimestamp(timestamp);
+-			this.finalizeAndEmitSample(sample);
++			assert(timestamp !== undefined);
++
++			// With genuine reordered packet PTS, the next native picture must match
++			// that PTS. Never disguise an omitted or premature picture by relabeling it.
++			// For missing-ctts monotonic packet PTS, retain the upstream order repair.
++			if (this.hasReorderedPresentationTimestamps && Math.abs(sample.timestamp - timestamp) > 0.000001) {
++				sample.close();
++				throw Object.assign(new Error(`Video decoder frame timeline mismatch: expected ${timestamp}, got ${sample.timestamp}`), { name: 'FrameTimelineError' });
++			}
++			sample.setTimestamp(timestamp);
++			this.lastPresentedTimestamp = timestamp;
++			this.finalizeAndEmitSample(sample);
+@@ -1557,3 +1557,8 @@
+-			this.inputTimestamps.length = 0;
+-
+-			this.colorQueue.forEach(x => x.close());
++			if (this.hasReorderedPresentationTimestamps && this.inputTimestamps.length > 0) {
++				throw Object.assign(new Error('Video decoder omitted one or more presented frames at flush.'), { name: 'FrameTimelineError' });
++			}
++			this.inputTimestamps.length = 0;
++			this.lastInputTimestamp = -Infinity;
++			this.lastPresentedTimestamp = -Infinity;
++
++			this.colorQueue.forEach(x => x.close());
