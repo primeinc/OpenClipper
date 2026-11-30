@@ -96,10 +96,7 @@ pub async fn local_project_delete(
     id: String,
     owner_id: String,
 ) -> Result<(), String> {
-    crate::privacy::delete_project_permissions(&db.database, &privacy, &id).await?;
-    ProjectRepository::delete(&db.database, &id, &owner_id)
-        .await
-        .map_err(Into::into)
+    crate::privacy::delete_project_and_permissions(&db.database, &privacy, &id, &owner_id).await
 }
 
 #[tauri::command]

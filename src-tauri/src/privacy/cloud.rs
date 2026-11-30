@@ -21,6 +21,7 @@ pub(super) struct Operation {
     purpose: String,
     permission: ProjectPermission,
     expires: Instant,
+    used: bool,
 }
 
 fn endpoints(provider: &str) -> Result<(&'static str, &'static str), String> {
@@ -118,7 +119,7 @@ async fn register_operation(
     let token = uuid::Uuid::new_v4().to_string();
     active.cloud.insert(token.clone(), Operation {
         project_id, provider, purpose, permission, cancel: CancellationToken::new(),
-        expires: Instant::now() + Duration::from_secs(7200),
+        expires: Instant::now() + Duration::from_secs(7200), used: false,
     });
     Ok(token)
 }
@@ -137,6 +138,10 @@ async fn acquire(
         return Err("Cloud operation is not authorized or permission changed".into());
     }
     let key = active.keys.get(&op.provider).cloned().ok_or("Session API key unavailable")?;
+    if purpose == "credential-test" {
+        if op.used { return Err("Credential-test permit has already been used".into()); }
+        active.cloud.get_mut(token).ok_or("Cloud operation unavailable")?.used = true;
+    }
     Ok((op, key))
 }
 

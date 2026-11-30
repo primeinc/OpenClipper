@@ -41,14 +41,14 @@ pub fn require_model_downloads(permit: ModelDownloadPermit) -> Result<(), String
 
 const NAMESPACE: &str = "privacy-project-provider-v1";
 pub fn is_reserved_namespace(namespace: &str) -> bool { namespace == NAMESPACE }
-pub async fn delete_project_permissions(db: &DatabaseConnection, state: &PrivacyState, project_id: &str) -> Result<(), String> {
+pub async fn delete_project_and_permissions(db: &DatabaseConnection, state: &PrivacyState, project_id: &str, owner_id: &str) -> Result<(), String> {
     let mut active = state.0.lock().await;
     for provider in ["mcp", "youtube", "groq", "openrouter"] {
         active.revoke(project_id, provider);
         RecordRepository::delete(db, NAMESPACE.into(), key(project_id, provider)?)
             .await.map_err(|e| e.to_string())?;
     }
-    Ok(())
+    ProjectRepository::delete(db, project_id, owner_id).await.map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -128,12 +128,37 @@ pub async fn get_project_privacy(
 
 #[tauri::command]
 pub async fn set_project_privacy(
-    db: State<'_, LocalDb>, state: State<'_, PrivacyState>,
+    app: AppHandle, db: State<'_, LocalDb>, state: State<'_, PrivacyState>,
     project_id: String, provider: String, enabled: bool, remind: bool,
 ) -> Result<ProjectPermission, String> {
     let key = key(&project_id, &provider)?;
-    let mut active = state.0.lock().await;
     let previous = get_permission(&db.database, &project_id, &provider).await?;
+    // Native confirmation guards the policy transition itself, not just the
+    // eventual operation. An IPC caller cannot silently opt a project in.
+    if enabled && (!previous.enabled || (previous.remind && !remind && provider != "mcp")) {
+        let project = ProjectRepository::get(&db.database, &project_id, SHARED_WORKSPACE_OWNER_ID)
+            .await.map_err(|e| e.to_string())?
+            .ok_or("Project unavailable")?;
+        let name = project["name"].as_str().unwrap_or("Unnamed project");
+        let description = match provider.as_str() {
+            "groq" => "Groq (api.groq.com): sends selected audio and credentials.",
+            "openrouter" => "OpenRouter (openrouter.ai): sends selected audio and credentials.",
+            "youtube" => "YouTube and Google video servers: sends a requested video ID and network metadata.",
+            "mcp" => "Local MCP clients: can read transcripts and exports, modify clip metadata, and independently share data.",
+            _ => return Err("Unknown provider".into()),
+        };
+        let action = if previous.enabled { "Stop reminding before each operation with this provider" } else { "Enable optional access" };
+        let message = format!("{action} for project {name}?\n\n{description}\n\nYou can revoke access in Project privacy.");
+        let accepted = tauri::async_runtime::spawn_blocking(move || {
+            app.dialog().message(message).title("Project privacy")
+                .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
+        }).await.map_err(|_| "Privacy confirmation failed".to_string())?;
+        if !accepted { return Err("Privacy change cancelled".into()); }
+    }
+    let mut active = state.0.lock().await;
+    if get_permission(&db.database, &project_id, &provider).await? != previous {
+        return Err("Project privacy changed. Try again.".into());
+    }
     if enabled {
         let project = ProjectRepository::get(&db.database, &project_id, SHARED_WORKSPACE_OWNER_ID)
             .await.map_err(|e| e.to_string())?;

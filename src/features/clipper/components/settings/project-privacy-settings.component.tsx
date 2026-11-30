@@ -58,6 +58,7 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
   const [nativeBusy, setNativeBusy] = React.useState(false);
   React.useEffect(() => {
     let live = true;
+    setNative({});
     for (const provider of ["mcp", "youtube"]) {
       void invoke<{ enabled: boolean; remind: boolean }>("get_project_privacy", { projectId, provider }).then(permission => {
         if (live) setNative(prev => ({ ...prev, [provider]: permission }));
@@ -86,13 +87,13 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
             return (
               <Box key={provider} borderWidth="1px" borderRadius="md" p={3}>
                 <label>
-                  <input type="checkbox" checked={grant.enabled} disabled={busy || !grants[provider]} onChange={e => update(() => setCloudPermission(projectId, provider, e.target.checked))} />
+                  <input type="checkbox" checked={grant.enabled} disabled={busy || !grants[provider]} onChange={e => void update(() => setCloudPermission(projectId, provider, e.target.checked))} />
                   {" Allow " + CLOUD_DESTINATIONS[provider] + " for this project"}
                 </label>
                 <Box mt={2}>
                   <label>
                     <input type="checkbox" checked={grant.enabled && !grant.remind} disabled={busy || !grant.enabled}
-                      onChange={e => update(() => setCloudReminder(projectId, provider, !e.target.checked))} />
+                      onChange={e => void update(() => setCloudReminder(projectId, provider, !e.target.checked))} />
                     {" Don't remind me before each operation with " + CLOUD_DESTINATIONS[provider]}
                   </label>
                 </Box>
@@ -102,7 +103,7 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
           })}
           <label>
             Transcription engine for this project{" "}
-            <select value={engine} disabled={busy} onChange={e => update(() => setProjectTranscriptionEngine(projectId, e.target.value as ClipperTranscriptionEngine))}>
+            <select value={engine} disabled={busy} onChange={e => void update(() => setProjectTranscriptionEngine(projectId, e.target.value as ClipperTranscriptionEngine))}>
               <option value="parakeet">Parakeet (local)</option>
               <option value="whisper">Whisper (local)</option>
               {CLOUD_PROVIDERS.map(provider => <option key={provider} value={provider} disabled={!grants[provider]?.enabled}>{CLOUD_DESTINATIONS[provider]} (cloud)</option>)}
