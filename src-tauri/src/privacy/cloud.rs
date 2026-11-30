@@ -279,9 +279,10 @@ pub async fn cloud_transcribe_chunk(
     if !allowed_model(&op.provider, &model) { return Err("Model is not allowed for this provider".into()); }
     let source = op.audio.clone().ok_or("Cloud audio is not authorized")?;
     let cancel = op.cancel.clone();
-    let (audio,start_sec) = tauri::async_runtime::spawn_blocking(move || {
+    let read_result = tauri::async_runtime::spawn_blocking(move || {
         source.lock().map_err(|_| "Audio source unavailable".to_string())?.read_chunk(chunk_index,&cancel)
-    }).await.map_err(|_| "Audio preparation failed".to_string())??;
+    }).await.map_err(|_| "Audio preparation failed".to_string()).and_then(|value|value);
+    let (audio,start_sec) = match read_result {Ok(value)=>value,Err(error)=>{op.cancel.cancel();return Err(error);}};
     if op.expires <= Instant::now() || op.cancel.is_cancelled() { return Err("Cloud operation cancelled or expired".into()); }
     let (url, _) = endpoints(&op.provider)?;
     let part = Part::bytes(audio).file_name("transcribe-audio.wav").mime_str("audio/wav")

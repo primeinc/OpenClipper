@@ -10,7 +10,6 @@ use crate::clipper::data::validate_clipper_audio_path;
 use crate::video::{NativeJobEmitter, NativeJobRegistry};
 use crossbeam_channel;
 use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, State, WebviewWindow};

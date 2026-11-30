@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, createConnection } from "node:net";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -192,7 +192,8 @@ try {
   }
   await reject("cloud_validate_key",{token:randomUUID()});
   const forged = await evaluate(targetUrl,`(async()=>{try{await window.__TAURI__.core.invoke("cloud_transcribe_chunk",new Uint8Array([1,2,3]),{headers:{"x-clipper-cloud-token":"forged","x-clipper-cloud-model":"whisper-large-v3-turbo"}});return "allowed"}catch(e){return String(e)}})()`);
-  assert.match(forged,/not authorized/i);
+  assert.notEqual(forged,"allowed"); // Legacy raw bytes are not a valid native request.
+  await reject("cloud_transcribe_chunk",{token:randomUUID(),model:"whisper-large-v3-turbo",chunkIndex:0});
   for (const cmd of ["download_parakeet_model","download_whisper_model","download_vocals_isolate_model"]) await reject(cmd);
   await reject("read_clipper_project_data_file",{projectId:id,fileName:"../../clipper.sqlite3"},/invalid|path/i);
   const remoteFetch = await evaluate(targetUrl,`(async()=>{try{await fetch("https://privacy-smoke.invalid/canary");return "allowed"}catch(e){return "blocked"}})()`);
@@ -239,22 +240,49 @@ try {
   const operation={projectId:id,provider:"groq",purpose:"credential-test"};
   await nativeDialog("begin_cloud_operation",operation,"Confirm cloud access","Cancel");
   const revokedPermit=await nativeDialog("begin_cloud_operation",operation,"Confirm cloud access");
-  assert.equal(typeof revokedPermit,"string");
+  assert.equal(typeof revokedPermit.token,"string");assert.equal(revokedPermit.chunkCount,0);
   const suppressed=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
   assert.equal(suppressed.remind,false);
-  await reject("cloud_validate_key",{token:revokedPermit});
+  await reject("cloud_validate_key",{token:revokedPermit.token});
   const permit=await invoke("begin_cloud_operation",operation); // No dialog expected.
-  assert.equal(typeof permit,"string");
+  assert.equal(typeof permit.token,"string");
   const before=attempts.length;
-  const result=await invoke("cloud_validate_key",{token:permit},15000).catch(()=>false);
+  const result=await invoke("cloud_validate_key",{token:permit.token},15000).catch(()=>false);
   assert.equal(result,false,"Recording deny proxy must prevent successful validation");
   assert.ok(attempts.slice(before).some(line=>line==="CONNECT api.groq.com:443 HTTP/1.1"),"Native authorized credential check did not reach recording proxy");
-  await reject("cloud_validate_key",{token:permit},/already been used|not authorized/i);
-  await invoke("finish_cloud_operation",{token:permit});
+  await reject("cloud_validate_key",{token:permit.token},/already been used|not authorized/i);
+  await invoke("finish_cloud_operation",{token:permit.token});
+  // Real native source scoping, not a renderer-side permission mock.
+  // Build a one-second PCM16 WAV; the recording proxy denies every remote request.
+  const wav=Buffer.alloc(44+32000);
+  wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);wav.write("WAVEfmt ",8);
+  wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);
+  wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);
+  wav.write("data",36);wav.writeUInt32LE(32000,40);
+  const ownName="transcribe-audio-"+randomUUID()+".wav", foreignName="transcribe-audio-"+randomUUID()+".wav";
+  for (const [projectId,fileName] of [[id,ownName],[id2,foreignName]]) {
+    await invoke("ensure_clipper_project_data_dir",{projectId});
+    const path=await invoke("get_clipper_project_data_file_path",{projectId,fileName});
+    await writeFile(path,wav);
+  }
+  const audioOperation={...operation,purpose:"transcription"};
+  const beforeScope=attempts.length;
+  await reject("begin_cloud_operation",{...audioOperation,audioFileName:foreignName},/unavailable|not found|local media/i);
+  await reject("begin_cloud_operation",{...audioOperation,audioFileName:"../"+foreignName},/audio|path|invalid/i);
+  assert.equal(attempts.length,beforeScope,"Invalid source attempted network access");
+  const scoped=await invoke("begin_cloud_operation",{...audioOperation,audioFileName:ownName});
+  assert.equal(scoped.chunkCount,1);
+  const beforeAudio=attempts.length;
+  await reject("cloud_transcribe_chunk",{token:scoped.token,model:"whisper-large-v3-turbo",chunkIndex:0},/cloud request failed|HTTP/i);
+  assert.ok(attempts.slice(beforeAudio).some(line=>line==="CONNECT api.groq.com:443 HTTP/1.1"),"Authorized native audio did not reach recording proxy");
+  await reject("cloud_transcribe_chunk",{token:scoped.token,model:"whisper-large-v3-turbo",chunkIndex:0},/out of order|not authorized/i);
+  await invoke("finish_cloud_operation",{token:scoped.token});
+  await invoke("remove_clipper_project_data_dir",{projectId:id2});
+  console.log("PASS native source ownership, traversal rejection, one-time audio chunk and authorized deny-proxy connection");
   const permit2=await invoke("begin_cloud_operation",operation);
   const disabled=await invoke("set_project_privacy",{...grantArgs,enabled:false});
   assert.equal(disabled.enabled,false);assert.equal(disabled.remind,true);
-  await reject("cloud_validate_key",{token:permit2});
+  await reject("cloud_validate_key",{token:permit2.token});
   await reject("begin_cloud_operation",operation);
   const reenabled=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
   assert.equal(reenabled.remind,true);

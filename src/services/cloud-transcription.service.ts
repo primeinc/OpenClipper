@@ -70,7 +70,7 @@ export function mapCloudWhisperResponseToTranscription(
 export function mergeCloudChunkTranscriptions(
   chunks: Transcription[],
 ): Transcription {
-  if (permit.chunkCount < 1) {
+  if (!chunks.length) {
     throw new Error("Cloud transcription returned no chunks.");
   }
   const words = chunks
@@ -136,7 +136,7 @@ export async function transcribeCloudAudioChunks(
   },
 ): Promise<Transcription> {
   assertCloudOperation(permit, provider, "transcription");
-  if (!chunks.length) {
+  if (permit.chunkCount < 1) {
     throw new Error("No cloud audio chunks were prepared.");
   }
   const chunkCount = permit.chunkCount;

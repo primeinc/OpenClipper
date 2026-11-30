@@ -112,7 +112,7 @@ pub(crate) fn validate_clipper_audio_path(app: &AppHandle, path: &str) -> Result
     let root = clipper_projects_root(app)?
         .canonicalize()
         .map_err(|error| format!("Cannot resolve clipper projects root: {error}"))?;
-    let resolved = candidate
+    let resolved = crate::infra::local_path::checked_local_file(candidate)?
         .canonicalize()
         .map_err(|error| format!("Invalid audio path: {error}"))?;
     if !resolved.starts_with(&root) {
