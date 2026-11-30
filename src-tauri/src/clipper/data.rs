@@ -128,7 +128,9 @@ pub(crate) async fn extract_segment_to_project_data(
             let _ = fs::remove_file(&partial_path);
             return Err(format!("Cannot finalize trimmed segment: {error}"));
         }
+        // Version the packet-copy contract so old, potentially truncated media is not reused.
         let metadata = serde_json::json!({
+            "packetCopyVersion": 2,
             "clipStart": start_time,
             "clipEnd": end_time,
         });

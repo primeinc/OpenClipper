@@ -146,7 +146,10 @@ export function parseClipperExportManifestRaw(raw: unknown): {
   };
 }
 
+// Unversioned ranges used the PTS cutoff that could discard reordered frames.
+// Return null on restore so the existing trim stage rebuilds from the source.
 export const clipperTrimMetadataSchema = z.object({
+  packetCopyVersion: z.number().refine((version) => version === 2),
   clipStart: z.number(),
   clipEnd: z.number(),
 });
