@@ -1,7 +1,7 @@
 name: Unsigned desktop verification build
 on:
   push:
-    branches: [master, fix/export-codec-selection, repair/native-export-frame-source, repair/native-export-tracking-regression]
+    branches: [master, fix/export-codec-selection, repair/native-export-frame-source, repair/native-export-tracking-regression, repair/preview-presentation-clock]
 concurrency:
   group: unsigned-desktop-${{ github.ref }}
   cancel-in-progress: true
@@ -203,8 +203,9 @@ jobs:
       - name: Verify packaged SELECT and EXPORT with independent frame oracle
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
+          CLIPPER_CHECK_PREVIEW: "1"
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/native-export-proof
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture,native-pan,native-pan-sar,native-subject-follow,native-subject-follow-no-ctts"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture,native-pan,native-pan-sar,native-pan-no-ctts,native-pan-trim,native-pan-trim-no-ctts,native-subject-follow,native-subject-follow-no-ctts"
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

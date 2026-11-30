@@ -34,25 +34,35 @@ export function assertSubjectFollow(path, count, label) {
   }
   const observed=positions.filter(x=>x!==null);
   const safe=observed.filter(x=>x>=.05&&x<=.95);
+  const errors=observed.map(x=>Math.abs(x-.5)).sort((a,b)=>a-b);
+  const p95Error=errors[Math.floor(errors.length*.95)] ?? 1;
+  const maxJump=Math.max(0,...positions.slice(1).map((x,i)=>x===null||positions[i]===null ? 0 : Math.abs(x-positions[i])));
   const ref=readReferenceVideo(path,90,160);
   assert.equal(ref.pts.length,count);
   assert.ok(ref.pts.every((t,i)=>Math.abs(t-i/30)<.001),label+": presentation timestamps");
-  console.log("SUBJECT_FOLLOW_ORACLE",JSON.stringify({label,frames:count,visible:observed.length,safe:safe.length,first:positions[0],last:positions.at(-1),positions}));
+  console.log("SUBJECT_FOLLOW_ORACLE",JSON.stringify({label,frames:count,visible:observed.length,safe:safe.length,first:positions[0],last:positions.at(-1),p95Error,maxJump,positions}));
   assert.ok(safe.length>=count*.9,label+": subject not kept inside moving crop");
   assert.ok(positions.slice(0,30).some(x=>x!==null)&&positions.slice(-30).some(x=>x!==null),label+": stationary crop cannot retain both endpoints");
-  return {frames:count,visible:observed.length,safe:safe.length,positions};
+  assert.ok(p95Error<=.25,label+": subject spends too much time off center");
+  // The input is one continuous shot translating about 2.7 source px/frame.
+  // An adjacent target jump of >8% of the output width is a discontinuity,
+  // not the normal residual motion of the smooth camera trajectory.
+  assert.ok(maxJump<=.08,label+": abrupt camera jump");
+  return {frames:count,visible:observed.length,safe:safe.length,p95Error,maxJump,positions};
 }
 
 /** Positive and reachable frozen-crop controls use the very same pixel oracle. */
 export function verifySubjectFollowOracle(source, directory, count=300) {
-  const correct=directory+"/oracle-correct.mp4", frozen=directory+"/oracle-frozen.mp4";
+  const correct=directory+"/oracle-correct.mp4", frozen=directory+"/oracle-frozen.mp4", jerky=directory+"/oracle-jerky.mp4";
   const follow="crop=404:720:'max(0,min(876,30+730*min(t/9,1)+219-202))':0,scale=180:320";
   const fixed="crop=404:720:438:0,scale=180:320";
-  for (const [dest, filter] of [[correct,follow],[frozen,fixed]]) {
+  const jitter="crop=404:720:'max(0,min(876,30+730*min(t/9,1)+219-202+if(mod(n,2),80,-80)))':0,scale=180:320";
+  for (const [dest, filter] of [[correct,follow],[frozen,fixed],[jerky,jitter]]) {
     run(["-y","-i",source,"-vf",filter,"-an","-c:v","libx264",dest]);
   }
   const positive=assertSubjectFollow(correct,count,"moving-subject positive control");
   assert.equal(positive.safe,count,"Fixture oracle positive control must retain every marker");
   assert.throws(()=>assertSubjectFollow(frozen,count,"moving-subject frozen-crop negative control"),/subject not kept inside moving crop/);
-  console.log("PASS independent subject-follow oracle rejects a frozen camera");
+  assert.throws(()=>assertSubjectFollow(jerky,count,"moving-subject jerk negative control"),/abrupt camera jump/);
+  console.log("PASS independent subject-follow oracle rejects frozen and jerky cameras");
 }
