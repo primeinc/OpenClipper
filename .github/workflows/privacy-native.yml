@@ -3,10 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [privacy/remove-vendor-surfaces]
-    paths: ['.github/workflows/privacy-native.yml']
 concurrency:
-  group: privacy-native-${{ github.sha }}
-  cancel-in-progress: false
+  group: privacy-native-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
