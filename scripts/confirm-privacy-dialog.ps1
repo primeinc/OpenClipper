@@ -1,36 +1,59 @@
-# Exercise the real native consent modal on the isolated Windows test runner.
+# Exercise the real native consent modal. rfd 0.16.0 (5d32eec3a7930eb43b7e864eb773831bbd3d91b4)
+# uses MessageBoxW / TaskDialogIndirect with IDOK=1, IDCANCEL=2 on Windows.
 param([Parameter(Mandatory=$true)][int]$TargetPid,
       [Parameter(Mandatory=$true)][string]$Title,
       [Parameter(Mandatory=$true)][ValidateSet('OK','Cancel')][string]$Choice)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$scope = [System.Windows.Automation.TreeScope]
-$el = [System.Windows.Automation.AutomationElement]
-$pidCondition = [System.Windows.Automation.PropertyCondition]::new($el::ProcessIdProperty, $TargetPid)
-$titleCondition = [System.Windows.Automation.PropertyCondition]::new($el::NameProperty, $Title)
-$windowCondition = [System.Windows.Automation.AndCondition]::new($pidCondition,$titleCondition)
-$buttonName = [System.Windows.Automation.PropertyCondition]::new($el::NameProperty,$Choice)
-$buttonType = [System.Windows.Automation.PropertyCondition]::new($el::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
-$buttonCondition = [System.Windows.Automation.AndCondition]::new($buttonName,$buttonType)
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class NativeConsentWindows {
+    public delegate bool EnumProc(IntPtr hwnd, IntPtr arg);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr arg);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    static string Title(IntPtr hwnd) { var s = new StringBuilder(1024); GetWindowText(hwnd,s,s.Capacity); return s.ToString(); }
+    static string Class(IntPtr hwnd) { var s = new StringBuilder(256); GetClassName(hwnd,s,s.Capacity); return s.ToString(); }
+    public static string[] Snapshot(int pid) {
+        var result = new List<string>();
+        EnumWindows((hwnd,arg) => { uint actual; GetWindowThreadProcessId(hwnd,out actual);
+            if(actual==(uint)pid) result.Add("class="+Class(hwnd)+"; title="+Title(hwnd)+"; visible="+IsWindowVisible(hwnd));
+            return true;
+        },IntPtr.Zero);
+        return result.ToArray();
+    }
+    public static bool Click(int pid,string title,int id) {
+        bool clicked=false;
+        EnumWindows((hwnd,arg) => { uint actual; GetWindowThreadProcessId(hwnd,out actual);
+            if(actual!=(uint)pid || !IsWindowVisible(hwnd) || Title(hwnd)!=title || Class(hwnd)!="#32770") return true;
+            var button=GetDlgItem(hwnd,id);
+            if(button==IntPtr.Zero || !IsWindowEnabled(button)) return true;
+            SetForegroundWindow(hwnd);
+            // BM_CLICK on the actual enabled dialog button, not a synthetic app consent result.
+            clicked=PostMessage(button,0x00F5,IntPtr.Zero,IntPtr.Zero);
+            return !clicked;
+        },IntPtr.Zero);
+        return clicked;
+    }
+}
+'@
+$id = if ($Choice -eq 'OK') { 1 } else { 2 }
 $deadline = [DateTime]::UtcNow.AddSeconds(20)
 do {
-  try {
-    $windows = $root.FindAll($scope::Children,$pidCondition)
-    foreach ($window in $windows) {
-      $dialog = if ($window.Current.Name -eq $Title) { $window } else { $window.FindFirst($scope::Descendants,$windowCondition) }
-      if ($dialog) {
-        $button = $dialog.FindFirst($scope::Descendants,$buttonCondition)
-        if ($button -and $button.Current.IsEnabled) {
-          $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-          $invoke.Invoke()
-          Write-Output "Native dialog '$Title': $Choice"
-          exit 0
-        }
-      }
+    if ([NativeConsentWindows]::Click($TargetPid,$Title,$id)) {
+        Write-Output "Native dialog '$Title': $Choice (Win32 control ID $id)"
+        exit 0
     }
-  } catch [System.Windows.Automation.ElementNotAvailableException] {}
-  Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 150
 } while ([DateTime]::UtcNow -lt $deadline)
+Write-Output "Native window inventory for target process:"
+[NativeConsentWindows]::Snapshot($TargetPid) | Write-Output
 throw "Expected native dialog '$Title' with '$Choice' for process $TargetPid was not found."

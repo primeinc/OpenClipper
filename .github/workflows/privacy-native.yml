@@ -184,8 +184,10 @@ jobs:
           & $exe[0].FullName -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise packaged privacy boundaries through real native IPC and stdio
+        id: privacy-smoke
         run: node scripts/smoke-privacy-desktop.mjs "$env:PREVIEW_OUTPUT" "$env:GITHUB_SHA"
       - name: Run native privacy contract and local input tests
+        if: ${{ !cancelled() && (steps.privacy-smoke.outcome == 'success' || steps.privacy-smoke.outcome == 'failure') }}
         working-directory: src-tauri
         shell: pwsh
         env:

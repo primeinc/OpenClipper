@@ -129,11 +129,14 @@ try {
     for(const stream of [dialog.stdout,dialog.stderr])stream.on("data",d=>{diagnostic+=d;});
     const clicked=new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
     try {
-      const [value,proof]=await Promise.all([
+      const [native,click]=await Promise.allSettled([
         invoke(cmd,args,30000).then(value=>({ok:true,value}),error=>({ok:false,error:String(error)})),
         clicked,
       ]);
-      console.log(proof);
+      assert.equal(native.status,"fulfilled",String(native.reason));
+      const value=native.value;
+      if(click.status!=="fulfilled") throw new Error("Native consent harness could not click the dialog. IPC outcome: "+JSON.stringify(value)+"; "+String(click.reason));
+      console.log(click.value);
       if(choice==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
       assert.equal(value.ok,false,"Native Cancel did not reject the command");
       return null;
