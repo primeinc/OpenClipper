@@ -1,3 +1,4 @@
+import { assertCloudOperation, type CloudOperationPermit } from "./project-cloud-privacy.service";
 import {
   localRecordDelete,
   localRecordGet,
@@ -83,12 +84,18 @@ export const transcriptionApiKeysService = {
   },
 
   async validate(
+    permit: CloudOperationPermit,
     provider: CloudTranscriptionProvider,
     apiKey: string,
   ): Promise<boolean> {
     const trimmed = apiKey.trim();
     if (!trimmed) return false;
+    assertCloudOperation(permit, provider, "credential-test");
     const response = await fetch(PROVIDER_MODELS_URL[provider], {
+      signal: permit.signal,
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
       headers: { Authorization: `Bearer ${trimmed}` },
     });
     return response.ok;

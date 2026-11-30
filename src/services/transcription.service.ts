@@ -19,6 +19,7 @@ import {
   createTauriNativeJobId,
   runTauriNativeJob,
 } from "../shared/utils/tauri-native-jobs.util";
+import { authorizeCloudOperation, finishCloudOperation } from "./project-cloud-privacy.service";
 import { transcriptionApiKeysService } from "./transcription-api-keys.service";
 import {
   GROQ_WHISPER_MODEL,
@@ -206,16 +207,18 @@ export const transcriptionService = {
             `Configure your ${engine === "groq" ? "Groq" : "OpenRouter"} API key in Settings before transcribing.`,
           );
         }
+        const permit = await authorizeCloudOperation(projectId, engine, "transcription", options?.signal);
+        try {
         const clipDurationSec =
           options?.clipEndSec != null && options?.clipStartSec != null
             ? options.clipEndSec - options.clipStartSec
             : null;
         const preparedAudioPath = await prepareAudioForCloud(audioPath, {
-          signal: options?.signal,
+          signal: permit.signal,
           isolateVocals,
           onProgress: options?.onProgress,
         });
-        if (options?.signal?.aborted) {
+        if (permit.signal.aborted) {
           throw new DOMException("Conversion aborted", "AbortError");
         }
         if (clipDurationSec == null || clipDurationSec <= 0) {
@@ -232,7 +235,7 @@ export const transcriptionService = {
           preparedAudioPath,
           clipDurationSec,
           {
-            signal: options?.signal,
+            signal: permit.signal,
             onProgress: (ratio, chunkIndex, chunkCount) => {
               options?.onProgress?.({
                 phase: "compressing_audio",
@@ -245,12 +248,13 @@ export const transcriptionService = {
           },
         );
         const transcription = await transcribeCloudAudioChunks(
+          permit,
           engine,
           apiKey,
           cloudChunks,
           mediaFileId,
           {
-            signal: options?.signal,
+            signal: permit.signal,
             groqModel: options?.groqModel,
             onProgress: (phase, ratio, chunkIndex, chunkCount) => {
               options?.onProgress?.({
@@ -267,12 +271,16 @@ export const transcriptionService = {
           mediaFileId,
           durationMs: Date.now() - startTime,
         });
+        permit.signal.throwIfAborted();
         return cacheTranscription(
           projectId,
           mediaFileId,
           cacheKey,
           transcription,
         );
+        } finally {
+          finishCloudOperation(permit);
+        }
       }
 
       if (options?.signal?.aborted) {

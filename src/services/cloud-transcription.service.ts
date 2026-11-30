@@ -1,3 +1,4 @@
+import { assertCloudOperation, type CloudOperationPermit } from "./project-cloud-privacy.service";
 import type {
   Transcription,
   TranscriptionSegment,
@@ -91,6 +92,7 @@ export function mapCloudWhisperResponseToTranscription(
 export function mergeCloudChunkTranscriptions(
   chunks: Transcription[],
 ): Transcription {
+  assertCloudOperation(permit, provider, "transcription");
   if (!chunks.length) {
     throw new Error("Cloud transcription returned no chunks.");
   }
@@ -142,7 +144,8 @@ function formatCloudError(provider: CloudTranscriptionProvider, status: number, 
   return `${provider === "groq" ? "Groq" : "OpenRouter"} transcription failed (${status}): ${body}`;
 }
 
-export async function transcribeWithCloudProvider(
+async function transcribeWithCloudProvider(
+  permit: CloudOperationPermit,
   provider: CloudTranscriptionProvider,
   apiKey: string,
   audioBytes: Uint8Array,
@@ -174,16 +177,19 @@ export async function transcribeWithCloudProvider(
     Authorization: `Bearer ${apiKey}`,
   };
   if (config.openRouterHeaders) {
-    headers["HTTP-Referer"] = "https://www.grepcut.com";
     headers["X-Title"] = "Open Clipper";
   }
 
   options?.onProgress?.("uploading", 0.35);
+  assertCloudOperation(permit, provider, "transcription");
   const response = await fetch(config.endpoint, {
+    redirect: "error",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
     method: "POST",
     headers,
     body: buildFormData(provider, audioBytes, mimeType, filename, options?.groqModel),
-    signal: cloudFetchSignal(options?.signal),
+    signal: cloudFetchSignal(permit.signal),
   });
 
   options?.onProgress?.("waiting", 0.7);
@@ -203,6 +209,7 @@ export async function transcribeWithCloudProvider(
 }
 
 export async function transcribeCloudAudioChunks(
+  permit: CloudOperationPermit,
   provider: CloudTranscriptionProvider,
   apiKey: string,
   chunks: PreparedCloudAudioChunk[],
@@ -228,6 +235,7 @@ export async function transcribeCloudAudioChunks(
       throw new DOMException("Conversion aborted", "AbortError");
     }
     const transcription = await transcribeWithCloudProvider(
+      permit,
       provider,
       apiKey,
       chunk.bytes,

@@ -34,11 +34,9 @@ export function CloudTranscriptionProviderRow({
     apiKeyInput,
     setApiKeyInput,
     saving,
-    testing,
     error,
     success,
     handleSave,
-    handleTest,
     handleClear,
   } = useCloudTranscriptionProvider(provider);
 
@@ -162,13 +160,7 @@ export function CloudTranscriptionProviderRow({
             >
               Save key
             </OutlinedActionButton>
-            <OutlinedActionButton
-              onClick={() => void handleTest()}
-              loading={testing}
-              whiteSpace="nowrap"
-            >
-              Test key
-            </OutlinedActionButton>
+            <Text fontSize="xs" color={theme.text.muted}>Test a saved key from Project privacy. Saving a key does not enable cloud access.</Text>
             {publicView.isKeyConfigured && (
               <OutlinedActionButton
                 tone="danger"
