@@ -139,7 +139,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
           renderSchemaVersion: 1, analyzerVersion: seedStale ? LEGACY_ANALYZER : ANALYZER,
           modelId: "clipper-vision-v7-yolox-s-yunet-multiscale", engine: "winml",
           clipStart: 0, clipEnd: duration, cameraSmoothing: "smooth",
-          layoutTracks: pan ? Object.fromEntries([["16-9", 16/9], ["9-16", 9/16]].map(([aspectId, ratio]) => {
+          layoutTracks: pan ? Object.fromEntries((split ? [["9-16", 9/16]] : [["16-9", 16/9], ["9-16", 9/16]]).map(([aspectId, ratio]) => {
             const cropWidth = height * ratio * (split ? 2 : 1);
             return [aspectId, { targetAspectRatio: ratio, samples: ids.filter(i=>i>=rangeOffset*30).map(i => ({
               t: i / 30 - rangeOffset, mode: split ? "split" : "single-crop",
