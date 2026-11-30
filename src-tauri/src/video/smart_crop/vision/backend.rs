@@ -21,7 +21,21 @@ fn force_ort() -> bool {
         .is_ok_and(|value| value.eq_ignore_ascii_case("ort"))
 }
 
-/// OS WinML first (unchanged Windows 11 path), bundled ORT when WinML cannot
+/// OS WinML can terminate the process on a machine without a compatible
+/// D3D12 adapter, before its normal error fallback can execute. Probe once
+/// and retain the existing GPU path on capable machines.
+fn winml_hardware_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let available = crate::transcription::directml_adapter::has_d3d12_hardware_adapter();
+        if !available {
+            log::info!("Vision: no compatible hardware D3D12 adapter; using bundled ORT");
+        }
+        available
+    })
+}
+
+/// OS WinML on capable hardware, bundled ORT otherwise or when WinML cannot
 /// create a session for the model.
 pub enum NativeVisionModel {
     WinMl(WinMlModel),
@@ -41,6 +55,7 @@ impl NativeVisionModel {
         first_outputs: &mut Vec<Vec<f32>>,
     ) -> Result<Self, NativeVisionError> {
         let skip_winml = force_ort()
+            || !winml_hardware_available()
             || winml_unsupported()
                 .lock()
                 .is_ok_and(|unsupported| unsupported.contains(&kind));
