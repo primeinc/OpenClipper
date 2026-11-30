@@ -9,6 +9,8 @@ macro_rules! invoke_handler {
             crate::commands::frontend::get_replay_capture_enabled,
             crate::commands::frontend::set_replay_capture_enabled,
             crate::privacy::get_project_privacy,
+            crate::mcp::http_server::get_mcp_http_connection,
+            crate::mcp::http_server::set_mcp_http_enabled,
             crate::privacy::set_project_privacy,
             crate::privacy::cloud::get_cloud_key,
             crate::privacy::cloud::set_cloud_key,

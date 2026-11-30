@@ -1,6 +1,7 @@
 mod ai_clips;
 mod catalog;
 mod helpers;
+pub(crate) mod http_server;
 mod list_exports;
 mod server;
 

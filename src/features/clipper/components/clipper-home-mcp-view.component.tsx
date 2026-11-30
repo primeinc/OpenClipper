@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import { Copy } from "lucide-react";
@@ -146,6 +147,19 @@ export function ClipperHomeMcpView() {
   const { theme, mode } = useTheme();
   const panelBg = mode === "dark" ? theme.background.card : "gray.50";
   const [catalog, setCatalog] = useState<McpToolsCatalog | null>(null);
+  type HttpConnection = { url: string; token: string };
+  const [http, setHttp] = useState<HttpConnection | null>(null);
+  const [httpBusy, setHttpBusy] = useState(false);
+  const [httpError, setHttpError] = useState("");
+  useEffect(() => {
+    void invoke<HttpConnection|null>("get_mcp_http_connection").then(setHttp).catch(error=>setHttpError(String(error)));
+  }, []);
+  async function toggleHttp(enabled: boolean) {
+    setHttpBusy(true); setHttpError("");
+    try { setHttp(await invoke<HttpConnection|null>("set_mcp_http_enabled", { enabled })); }
+    catch(error) { setHttpError(String(error)); }
+    finally {setHttpBusy(false);}
+  }
   const [stdioPath, setStdioPath] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -233,7 +247,16 @@ export function ClipperHomeMcpView() {
           <Text fontWeight="semibold" color={theme.text.primary}>
             Connection
           </Text>
-          <Text fontSize="sm">No HTTP listener. External MCP clients can read transcripts and write metadata only for projects you explicitly enable in Project privacy. Clients may send shared data to remote services independently of this app.</Text>
+          <Text fontSize="sm">Stdio is available without a listening socket. The optional HTTP transport is disabled at every launch and only binds loopback. Both transports share the explicit per-project MCP grant. External clients may send approved project data to remote services independently of this app.</Text>
+          <Box p={3} borderWidth="1px" borderRadius="md">
+            <label><input type="checkbox" checked={http!==null} disabled={httpBusy} onChange={e=>void toggleHttp(e.target.checked)} /> Enable authenticated loopback HTTP MCP for this session</label>
+            <Text fontSize="xs">A random session bearer token is required on every request. Browser origins and all Studio/media-serving routes are rejected. Stop the listener to revoke its token. Clients must support custom Authorization headers.</Text>
+            {http && <VStack align="stretch" gap={2} mt={2}>
+              <Text fontFamily="mono" fontSize="sm" wordBreak="break-all">{http.url}</Text>
+              <OutlinedActionButton onClick={()=>void copyToClipboard(JSON.stringify({mcpServers:{"open-clipper":{url:http.url,headers:{Authorization:"Bearer "+http.token}}}},null,2),"HTTP configuration copied (contains a secret)")}>Copy authenticated HTTP config</OutlinedActionButton>
+            </VStack>}
+            {httpError && <Text role="alert" fontSize="xs">{httpError}</Text>}
+          </Box>
           <VStack align="stretch" gap={2}>
             <HStack justify="space-between" align="start" gap={3}>
               <VStack align="start" gap={0.5} minW={0}>

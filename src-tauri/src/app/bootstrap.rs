@@ -21,6 +21,7 @@ pub fn run() {
     protocols::register(builder)
         .manage(NativeJobRegistry::default())
         .manage(crate::privacy::PrivacyState::default())
+        .manage(crate::mcp::http_server::McpHttpState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(invoke_handler!())

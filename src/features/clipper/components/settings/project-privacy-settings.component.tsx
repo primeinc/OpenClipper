@@ -116,7 +116,7 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
           </Box>
           <Box borderWidth="1px" borderRadius="md" p={3}>
             <label><input type="checkbox" checked={native.mcp?.enabled ?? false} disabled={nativeBusy || !native.mcp} onChange={e => void changeNative("mcp", e.target.checked, true)} /> Allow local MCP clients to access this project</label>
-            <Text fontSize="sm">External clients can read transcripts, export metadata, and modify AI clips and metadata. A client may send data elsewhere. Open Clipper itself does not start an HTTP service.</Text>
+            <Text fontSize="sm">External clients can read transcripts, export metadata, and modify AI clips and metadata. A client may send data elsewhere. Stdio and the optional authenticated loopback HTTP transport share this grant. HTTP is off at launch.</Text>
           </Box>
           {notice && <Text role="status" fontSize="sm">{notice}</Text>}
         </VStack>
