@@ -1,4 +1,4 @@
-name: Measure resolved frontend bundles
+name: Verify native warning corrections
 on:
   push:
     branches: [repair/dependency-lock]
@@ -8,26 +8,77 @@ concurrency:
   group: resolve-openclipper-lock
   cancel-in-progress: true
 jobs:
-  inspect:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  patch:
+    runs-on: windows-2022
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci --strict-allow-scripts
-      - run: npm audit --audit-level=low
-      - name: Inspect actual rendered module composition
-        env:
-          VITE_APP_PLATFORM: tauri
-        run: node scripts/measure-build.mjs
-      - name: Check Zod and Vitest upgrades
+      - name: Validate patch and Windows SDK/floating-point support
+        shell: pwsh
         run: |
-          npm test
-          npx tsc --noEmit
-          npm run lint -- --max-warnings=0
+          $source = "$env:RUNNER_TEMP/sherpa-patch"
+          git -c core.symlinks=false clone --depth 1 --branch v1.13.4 https://github.com/k2-fsa/sherpa-onnx.git $source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rev = git -C $source rev-parse HEAD
+          if ($rev -ne '142807252687d81b40d6315f23470a1512a00de3') { throw "Unexpected source $rev" }
+          git -C $source apply --check "$env:GITHUB_WORKSPACE/scripts/models/patches/sherpa-onnx-windows-build.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $source apply "$env:GITHUB_WORKSPACE/scripts/models/patches/sherpa-onnx-windows-build.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $errors = $null
+          $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$env:GITHUB_WORKSPACE/scripts/models/build-sherpa-directml.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors) { throw ($errors | Out-String) }
+          Write-Host "Pinned patches apply; PowerShell syntax valid."
+          $probe = "$env:RUNNER_TEMP/sdk-probe"
+          New-Item -ItemType Directory -Force $probe | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.15)
+          project(windows_sdk_probe LANGUAGES CXX)
+          '@ | Set-Content "$probe/CMakeLists.txt"
+          $code = Get-Content "$source/CMakeLists.txt" -Raw
+          $start = $code.IndexOf("  include(CheckCXXSourceCompiles)")
+          $finish = $code.IndexOf('  if(NOT BUILD_SHARED_LIBS)', $start)
+          if ($start -lt 0 -or $finish -lt 0) { throw "SDK probe missing" }
+          Add-Content "$probe/CMakeLists.txt" $code.Substring($start,$finish-$start)
+          @'
+          add_executable(fenv_probe fenv.cpp)
+          target_compile_options(fenv_probe PRIVATE /WX)
+          '@ | Add-Content "$probe/CMakeLists.txt"
+          @'
+          #include <fenv.h>
+          #pragma fenv_access(on)
+          int main() {
+            volatile double zero = 0.0;
+            feclearexcept(FE_ALL_EXCEPT);
+            volatile double result = zero / zero;
+            (void)result;
+            return fetestexcept(FE_INVALID) ? 0 : 1;
+          }
+          '@ | Set-Content "$probe/fenv.cpp"
+          cmake -S $probe -B "$probe/build" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$probe/build" --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$probe/build/Release/fenv_probe.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "MSVC floating-point status probe passed under /WX."
+      - name: Raw artifact fixture
+        shell: pwsh
+        run: Set-Content -NoNewline fixture.txt 'native fixture'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: fixture.txt
+          archive: false
+          if-no-files-found: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: fixture.txt
+          path: ${{ runner.temp }}/raw-fixture
+          digest-mismatch: error
+      - name: Verify raw fixture
+        shell: pwsh
+        run: |
+          if ((Get-Content "$env:RUNNER_TEMP/raw-fixture/fixture.txt" -Raw) -ne 'native fixture') { throw "Fixture content mismatch" }
