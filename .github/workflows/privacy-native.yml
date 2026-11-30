@@ -186,4 +186,4 @@ jobs:
           $env:PATH = "$env:PREVIEW_OUTPUT;$env:PATH"
           cargo test --locked --release --lib privacy -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-# Validate restored direct publishers, updater, credentials, and local integrations at the current revision.
+# Compile and verify native consent revisions, provider adapters, updater and custom local AVIO.

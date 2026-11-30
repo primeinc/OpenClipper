@@ -152,8 +152,9 @@ async fn register_operation(
 }
 
 #[tauri::command]
-pub async fn finish_cloud_operation(state: State<'_, PrivacyState>, token: String) {
+pub async fn finish_cloud_operation(state: State<'_, PrivacyState>, token: String) -> Result<(), String> {
     if let Some(op) = state.0.lock().await.cloud.remove(&token) { op.cancel.cancel(); }
+    Ok(())
 }
 
 async fn acquire(

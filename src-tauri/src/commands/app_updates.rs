@@ -141,7 +141,7 @@ pub async fn install_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)->R
         (update,inner.cancel.clone(),inner.revision)
     };
     let message=format!("Download and install version {} from {}? Only a package passing verification against the configured signing key will be installed. The application may close.",update.version,update.download_url);
-    let result=async{
+    let result: Result<Vec<u8>, String>=async{
         let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
             .title("Install signed update").kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;

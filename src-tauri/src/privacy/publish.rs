@@ -160,7 +160,9 @@ async fn x(c:&Context<'_>,i:&PublishInput,file:&mut tokio::fs::File,size:u64,pro
         if !matches!(info["state"].as_str(),Some("pending"|"in_progress"))||Instant::now()>=deadline{return Err("X media processing failed or expired".into());}
         progress(size,"processing");
         tokio::select!{biased;_=c.cancel.cancelled()=>return Err("Publication cancelled".into()),_=tokio::time::sleep(Duration::from_secs(info["check_after_secs"].as_u64().unwrap_or(2).clamp(1,30)))=>{}}
-        let reply=c.send(c.client.get(format!("{X_BASE}/media/upload")).query(&[("command","STATUS"),("media_id",id)])).await?;
+        let mut status_url=reqwest::Url::parse(&format!("{X_BASE}/media/upload")).map_err(|_|"Invalid status endpoint")?;
+        status_url.query_pairs_mut().append_pair("command","STATUS").append_pair("media_id",id);
+        let reply=c.send(c.client.get(status_url)).await?;
         reply.success()?;body=reply.json()?;
     }
     let reply=c.send(c.client.post(format!("{X_BASE}/tweets")).json(&json!({"text":i.title,"media":{"media_ids":[id]}}))).await?;
