@@ -20,6 +20,7 @@ const CASES = {
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-no-ctts": { pan: true, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
+  "native-pan-trim": { pan: true, rangeOffset: 1, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-sar": { pan: true, sar: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   clean: {},
   "native-bframes": {},
@@ -37,7 +38,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -57,11 +58,11 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     end = duration;
   } else if (pan) {
     const pristine = noCtts ? source + ".pristine.mp4" : source;
-    makePanVideo(pristine, frameCount, sar);
+    makePanVideo(pristine, frameCount, sar, rangeOffset ? 30 : 60);
     if (noCtts) removeCompositionTiming(pristine, source);
-    duration = frameCount / 30;
-    start = .705;
-    end = duration - .705;
+    duration = frameCount / 30 - rangeOffset;
+    start = rangeOffset ? .105 : .705;
+    end = duration - (rangeOffset ? .105 : .705);
   } else if (fixture) {
     assert.ok(process.env[fixture], "Missing pinned upstream fixture: " + fixture);
     await copyFile(process.env[fixture], source);
@@ -87,8 +88,8 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const project = {
     id, name, description: null, status: "draft", projectType: "clipper",
     metadata: { version: 1, stage: vision && !stale ? "analyzing-faces" : "preview", sourceMediaFileId: mediaId, sourceNativePath: source,
-      sourceFileName: "numbered." + ext, sourceDuration: duration, sourceWidth: width, sourceHeight: height,
-      clipStart: 0, clipEnd: duration, transcribedClipStart: 0, transcribedClipEnd: duration,
+      sourceFileName: "numbered." + ext, sourceDuration: duration + rangeOffset, sourceWidth: width, sourceHeight: height,
+      clipStart: rangeOffset, clipEnd: duration + rangeOffset, transcribedClipStart: rangeOffset, transcribedClipEnd: duration + rangeOffset,
       skipAutoReframing: !(direct || pan || vision), detectActiveSpeaker: false, clipSourceMode: "manual", activeClipIndex: 0 },
     createdAt: now, updatedAt: now, user: null, videos: [], storageLocation: "local", localDirectoryPath: null,
   };
@@ -98,7 +99,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const stepKeys = vision && !seedStale ? ["confirm_range", "transcribe"] : ["confirm_range", "transcribe", "analyze_faces", "analyze_subjects", "preview_ready"];
   const steps = stepKeys.map(stepKey => ({ id: randomUUID(), projectId: id, stepKey, status: "completed",
     progress: 1, startedAt: now, completedAt: now, errorMessage: null,
-    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && (direct || pan || seedStale) ? { analyzerVersion: seedStale ? LEGACY_ANALYZER : ANALYZER } : null }));
+    metadata: stepKey === "confirm_range" ? { clipStart: rangeOffset, clipEnd: duration + rangeOffset } : stepKey === "analyze_subjects" && (direct || pan || seedStale) ? { analyzerVersion: seedStale ? LEGACY_ANALYZER : ANALYZER } : null }));
   const clip = (startSec, endSec) => [{ index: 0, startSec, endSec, segments: [{ orderIndex: 0, startSec, endSec }] }];
   let forbidsBrowser = false;
   try {
@@ -125,8 +126,8 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
           clipStart: 0, clipEnd: duration, cameraSmoothing: "smooth",
           layoutTracks: pan ? Object.fromEntries([["16-9", 16/9], ["9-16", 9/16]].map(([aspectId, ratio]) => {
             const cropWidth = height * ratio;
-            return [aspectId, { targetAspectRatio: ratio, samples: ids.map(i => ({
-              t: i / 30, mode: "single-crop", viewports: [{ x: (centerAt(i) - cropWidth/2)/width, y: 0, width: cropWidth/width, height: 1 }],
+            return [aspectId, { targetAspectRatio: ratio, samples: ids.filter(i=>i>=rangeOffset*30).map(i => ({
+              t: i / 30 - rangeOffset, mode: "single-crop", viewports: [{ x: (centerAt(i) - cropWidth/2)/width, y: 0, width: cropWidth/width, height: 1 }],
             })) }];
           })) : { "16-9": { targetAspectRatio: 16 / 9, samples: [
             { t: 0, mode: "single-crop", viewports: [{ x: 0, y: 0, width: 1, height: 1 }] },
@@ -173,11 +174,11 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     console.log("PASS actual clip selection in packaged UI", mode);
     if (pan && process.env.CLIPPER_CHECK_PREVIEW === "1") {
       // Real compositor screenshot of the application canvas: no CORS bypass.
-      const previewFrames = [], observations = [], frameIds = [23,34,45,56,66];
+      const previewFrames = [], observations = [], frameIds = rangeOffset ? [35,44,53,62,80] : [23,34,45,56,66];
       const selector = '[aria-label="TikTok / YouTube Shorts"] canvas';
       try {
         for (const i of frameIds) {
-          const time = (i + .3) / 30;
+          const time = (i + .3) / 30 - rangeOffset;
           await poll("Preview video and hero canvas", () => evaluate(`(() => {
             const c = document.querySelector(${JSON.stringify(selector)});
             const v = [...document.querySelectorAll("video")].find(x => x.readyState >= 2 && x.videoWidth > 0);
@@ -214,7 +215,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         }
         console.log("PREVIEW_SEEKS",JSON.stringify({mode,observations}));
         const times=observations.map(o=>o.t);
-        assertPan({frames:previewFrames,pts:times},180,320,frameIds,frameIds.map(i=>(i+.3)/30),mode+" live-preview");
+        assertPan({frames:previewFrames,pts:times},180,320,frameIds,frameIds.map(i=>(i+.3)/30-rangeOffset),mode+" live-preview");
       } finally {
         await evaluate(`(() => {
           const c=document.querySelector(${JSON.stringify(selector)});
@@ -280,8 +281,8 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
       if (vision) {
         actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId);
       } else if (pan) {
-        expectedIds = ids.filter(i => (i+1)/30 > start && i/30 < end);
-        expectedPts = expectedIds.map(i => Math.max(0, i/30-start));
+        expectedIds = ids.filter(i => (i+1)/30 > start + rangeOffset && i/30 < end + rangeOffset);
+        expectedPts = expectedIds.map(i => Math.max(0, i/30-start-rangeOffset));
         const [w,h] = record.formatId === "youtube" ? [320,180] : [180,320];
         actual = assertPan(readReferenceVideo(destination,w,h),w,h,expectedIds,expectedPts,mode+" "+record.formatId);
       } else if (reference) {
