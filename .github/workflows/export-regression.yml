@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order]
+    branches: [master, repair/export-temporal-order, repair/export-oracle]
   pull_request:
     branches: [master]
   workflow_dispatch:
