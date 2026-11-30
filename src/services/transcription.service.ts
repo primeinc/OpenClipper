@@ -209,75 +209,75 @@ export const transcriptionService = {
         }
         const permit = await authorizeCloudOperation(projectId, engine, "transcription", options?.signal);
         try {
-        const clipDurationSec =
-          options?.clipEndSec != null && options?.clipStartSec != null
-            ? options.clipEndSec - options.clipStartSec
-            : null;
-        const preparedAudioPath = await prepareAudioForCloud(audioPath, {
-          signal: permit.signal,
-          isolateVocals,
-          onProgress: options?.onProgress,
-        });
-        if (permit.signal.aborted) {
-          throw new DOMException("Conversion aborted", "AbortError");
-        }
-        if (clipDurationSec == null || clipDurationSec <= 0) {
-          throw new Error("Cloud transcription requires a valid clip duration.");
-        }
-        options?.onProgress?.({
-          phase: "compressing_audio",
-          chunkIndex: 0,
-          chunkCount: 0,
-          ratio: 0,
-          provider: engine,
-        });
-        const cloudChunks = await prepareCloudAudioChunks(
-          preparedAudioPath,
-          clipDurationSec,
-          {
+          const clipDurationSec =
+            options?.clipEndSec != null && options?.clipStartSec != null
+              ? options.clipEndSec - options.clipStartSec
+              : null;
+          const preparedAudioPath = await prepareAudioForCloud(audioPath, {
             signal: permit.signal,
-            onProgress: (ratio, chunkIndex, chunkCount) => {
-              options?.onProgress?.({
-                phase: "compressing_audio",
-                chunkIndex,
-                chunkCount,
-                ratio,
-                provider: engine,
-              });
+            isolateVocals,
+            onProgress: options?.onProgress,
+          });
+          if (permit.signal.aborted) {
+            throw new DOMException("Conversion aborted", "AbortError");
+          }
+          if (clipDurationSec == null || clipDurationSec <= 0) {
+            throw new Error("Cloud transcription requires a valid clip duration.");
+          }
+          options?.onProgress?.({
+            phase: "compressing_audio",
+            chunkIndex: 0,
+            chunkCount: 0,
+            ratio: 0,
+            provider: engine,
+          });
+          const cloudChunks = await prepareCloudAudioChunks(
+            preparedAudioPath,
+            clipDurationSec,
+            {
+              signal: permit.signal,
+              onProgress: (ratio, chunkIndex, chunkCount) => {
+                options?.onProgress?.({
+                  phase: "compressing_audio",
+                  chunkIndex,
+                  chunkCount,
+                  ratio,
+                  provider: engine,
+                });
+              },
             },
-          },
-        );
-        const transcription = await transcribeCloudAudioChunks(
-          permit,
-          engine,
-          apiKey,
-          cloudChunks,
-          mediaFileId,
-          {
-            signal: permit.signal,
-            groqModel: options?.groqModel,
-            onProgress: (phase, ratio, chunkIndex, chunkCount) => {
-              options?.onProgress?.({
-                phase,
-                chunkIndex,
-                chunkCount,
-                ratio,
-                provider: engine,
-              });
+          );
+          const transcription = await transcribeCloudAudioChunks(
+            permit,
+            engine,
+            apiKey,
+            cloudChunks,
+            mediaFileId,
+            {
+              signal: permit.signal,
+              groqModel: options?.groqModel,
+              onProgress: (phase, ratio, chunkIndex, chunkCount) => {
+                options?.onProgress?.({
+                  phase,
+                  chunkIndex,
+                  chunkCount,
+                  ratio,
+                  provider: engine,
+                });
+              },
             },
-          },
-        );
-        debugLogger.log("transcription", `${engine} cloud transcription success`, {
-          mediaFileId,
-          durationMs: Date.now() - startTime,
-        });
-        permit.signal.throwIfAborted();
-        return cacheTranscription(
-          projectId,
-          mediaFileId,
-          cacheKey,
-          transcription,
-        );
+          );
+          debugLogger.log("transcription", `${engine} cloud transcription success`, {
+            mediaFileId,
+            durationMs: Date.now() - startTime,
+          });
+          permit.signal.throwIfAborted();
+          return cacheTranscription(
+            projectId,
+            mediaFileId,
+            cacheKey,
+            transcription,
+          );
         } finally {
           finishCloudOperation(permit);
         }

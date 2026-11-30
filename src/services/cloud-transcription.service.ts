@@ -92,7 +92,6 @@ export function mapCloudWhisperResponseToTranscription(
 export function mergeCloudChunkTranscriptions(
   chunks: Transcription[],
 ): Transcription {
-  assertCloudOperation(permit, provider, "transcription");
   if (!chunks.length) {
     throw new Error("Cloud transcription returned no chunks.");
   }
@@ -141,7 +140,7 @@ function formatCloudError(provider: CloudTranscriptionProvider, status: number, 
   if (status === 413 || body.toLowerCase().includes("file too large")) {
     return "Audio file is too large for cloud transcription (Groq limit: 25 MB).";
   }
-  return `${provider === "groq" ? "Groq" : "OpenRouter"} transcription failed (${status}): ${body}`;
+  return `${provider === "groq" ? "Groq" : "OpenRouter"} transcription failed (${status}).`;
 }
 
 async function transcribeWithCloudProvider(
@@ -198,6 +197,7 @@ async function transcribeWithCloudProvider(
     throw new Error(formatCloudError(provider, response.status, body));
   }
 
+  assertCloudOperation(permit, provider, "transcription");
   const payload = JSON.parse(body) as CloudWhisperResponse;
   options?.onProgress?.("waiting", 1);
   return mapCloudWhisperResponseToTranscription(
@@ -225,6 +225,7 @@ export async function transcribeCloudAudioChunks(
     ) => void;
   },
 ): Promise<Transcription> {
+  assertCloudOperation(permit, provider, "transcription");
   if (!chunks.length) {
     throw new Error("No cloud audio chunks were prepared.");
   }
