@@ -201,8 +201,8 @@ export const transcriptionService = {
       }
 
       if (isCloudTranscriptionEngine(engine)) {
-        const apiKey = await transcriptionApiKeysService.get(engine);
-        if (!apiKey) {
+        const keyStatus = await transcriptionApiKeysService.getPublic(engine);
+        if (!keyStatus.isKeyConfigured) {
           throw new Error(
             `Configure your ${engine === "groq" ? "Groq" : "OpenRouter"} API key in Settings before transcribing.`,
           );
@@ -250,7 +250,6 @@ export const transcriptionService = {
           const transcription = await transcribeCloudAudioChunks(
             permit,
             engine,
-            apiKey,
             cloudChunks,
             mediaFileId,
             {

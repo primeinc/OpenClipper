@@ -59,7 +59,7 @@ export async function runTranscribeStage(
     existingWords,
     transcriptionEngine: configuredEngine = "parakeet",
   } = input;
-  const transcriptionEngine = getProjectTranscriptionEngine(input.projectId, configuredEngine);
+  const transcriptionEngine = await getProjectTranscriptionEngine(input.projectId, configuredEngine);
   const { isolateVocals: isolateVocalsMode, groqModel } = loadClipperSettings().transcription;
   const isolateVocals = isolateVocalsMode === "on";
 

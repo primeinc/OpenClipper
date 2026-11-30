@@ -36,12 +36,12 @@
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Embedder-Policy": "credentialless"
       },
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost https://api.groq.com https://openrouter.ai blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';",
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';",
       "assetProtocol": {
         "enable": false,
         "scope": []
       },
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ws://localhost:1420 ws://localhost:1421 http://localhost:1420 ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost https://api.groq.com https://openrouter.ai blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';"
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ws://localhost:1420 ws://localhost:1421 http://localhost:1420 ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';"
     }
   },
   "plugins": {},

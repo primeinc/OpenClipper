@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { assertCloudOperation, type CloudOperationPermit } from "./project-cloud-privacy.service";
 import type {
   Transcription,
@@ -15,13 +16,6 @@ import {
 export const GROQ_WHISPER_MODEL = DEFAULT_GROQ_WHISPER_MODEL;
 export const OPENROUTER_WHISPER_MODEL = "openai/whisper-large-v3-turbo";
 export const GROQ_MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-const CLOUD_FETCH_TIMEOUT_MS = 5 * 60 * 1000;
-
-function cloudFetchSignal(userSignal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS);
-  return userSignal ? AbortSignal.any([userSignal, timeoutSignal]) : timeoutSignal;
-}
-
 interface CloudWhisperWord {
   word: string;
   start: number;
@@ -33,21 +27,6 @@ export interface CloudWhisperResponse {
   text?: string;
   words?: CloudWhisperWord[];
 }
-
-const PROVIDER_CONFIG: Record<
-  CloudTranscriptionProvider,
-  { endpoint: string; model: string; openRouterHeaders?: boolean }
-> = {
-  groq: {
-    endpoint: "https://api.groq.com/openai/v1/audio/transcriptions",
-    model: GROQ_WHISPER_MODEL,
-  },
-  openrouter: {
-    endpoint: "https://openrouter.ai/api/v1/audio/transcriptions",
-    model: OPENROUTER_WHISPER_MODEL,
-    openRouterHeaders: true,
-  },
-};
 
 function assertWordTimestamps(words: CloudWhisperWord[] | undefined): void {
   if (!words?.length) {
@@ -114,45 +93,13 @@ export function mergeCloudChunkTranscriptions(
   };
 }
 
-function buildFormData(
-  provider: CloudTranscriptionProvider,
-  audioBytes: Uint8Array,
-  mimeType: string,
-  filename: string,
-  groqModel?: GroqWhisperModel,
-): FormData {
-  const config = PROVIDER_CONFIG[provider];
-  const formData = new FormData();
-  formData.append("file", new Blob([audioBytes], { type: mimeType }), filename);
-  formData.append("model", provider === "groq" && groqModel ? groqModel : config.model);
-  formData.append("response_format", "verbose_json");
-  formData.append("timestamp_granularities[]", "word");
-  return formData;
-}
-
-function formatCloudError(provider: CloudTranscriptionProvider, status: number, body: string): string {
-  if (status === 401 || status === 403) {
-    return `${provider === "groq" ? "Groq" : "OpenRouter"} rejected the API key. Check Settings.`;
-  }
-  if (status === 429) {
-    return `${provider === "groq" ? "Groq" : "OpenRouter"} rate limit reached. Try again later.`;
-  }
-  if (status === 413 || body.toLowerCase().includes("file too large")) {
-    return "Audio file is too large for cloud transcription (Groq limit: 25 MB).";
-  }
-  return `${provider === "groq" ? "Groq" : "OpenRouter"} transcription failed (${status}).`;
-}
-
 async function transcribeWithCloudProvider(
   permit: CloudOperationPermit,
   provider: CloudTranscriptionProvider,
-  apiKey: string,
   audioBytes: Uint8Array,
   mediaFileId: string,
   options?: {
     signal?: AbortSignal;
-    mimeType?: string;
-    filename?: string;
     timeOffsetSec?: number;
     groqModel?: GroqWhisperModel;
     onProgress?: (phase: "uploading" | "waiting", ratio: number) => void;
@@ -167,38 +114,16 @@ async function transcribeWithCloudProvider(
     );
   }
 
-  const config = PROVIDER_CONFIG[provider];
-  const mimeType = options?.mimeType ?? "audio/mpeg";
-  const filename = options?.filename ?? "transcribe-audio.mp3";
+  assertCloudOperation(permit, provider, "transcription");
   options?.onProgress?.("uploading", 0.1);
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${apiKey}`,
-  };
-  if (config.openRouterHeaders) {
-    headers["X-Title"] = "Open Clipper";
-  }
-
-  options?.onProgress?.("uploading", 0.35);
-  assertCloudOperation(permit, provider, "transcription");
-  const response = await fetch(config.endpoint, {
-    redirect: "error",
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    method: "POST",
-    headers,
-    body: buildFormData(provider, audioBytes, mimeType, filename, options?.groqModel),
-    signal: cloudFetchSignal(permit.signal),
+  const payload = await invoke<CloudWhisperResponse>("cloud_transcribe_chunk", audioBytes, {
+    headers: {
+      "x-clipper-cloud-token": permit.token,
+      "x-clipper-cloud-model": provider === "groq"
+        ? options?.groqModel ?? GROQ_WHISPER_MODEL : OPENROUTER_WHISPER_MODEL,
+    },
   });
-
-  options?.onProgress?.("waiting", 0.7);
-  const body = await response.text();
-  if (!response.ok) {
-    throw new Error(formatCloudError(provider, response.status, body));
-  }
-
   assertCloudOperation(permit, provider, "transcription");
-  const payload = JSON.parse(body) as CloudWhisperResponse;
   options?.onProgress?.("waiting", 1);
   return mapCloudWhisperResponseToTranscription(
     payload,
@@ -211,7 +136,6 @@ async function transcribeWithCloudProvider(
 export async function transcribeCloudAudioChunks(
   permit: CloudOperationPermit,
   provider: CloudTranscriptionProvider,
-  apiKey: string,
   chunks: PreparedCloudAudioChunk[],
   mediaFileId: string,
   options?: {
@@ -238,13 +162,10 @@ export async function transcribeCloudAudioChunks(
     const transcription = await transcribeWithCloudProvider(
       permit,
       provider,
-      apiKey,
       chunk.bytes,
       mediaFileId,
       {
         signal: options?.signal,
-        mimeType: "audio/mpeg",
-        filename: `transcribe-audio-${chunk.index + 1}.mp3`,
         timeOffsetSec: chunk.startSec,
         groqModel: options?.groqModel,
         onProgress: (phase, ratio) => {

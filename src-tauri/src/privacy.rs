@@ -1,4 +1,5 @@
-//! Native consent authority for local MCP clients and YouTube imports.
+//! Native consent authority for project-scoped external access.
+pub mod cloud;
 use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
@@ -40,8 +41,10 @@ pub fn require_model_downloads(permit: ModelDownloadPermit) -> Result<(), String
 
 const NAMESPACE: &str = "privacy-project-provider-v1";
 pub fn is_reserved_namespace(namespace: &str) -> bool { namespace == NAMESPACE }
-pub async fn delete_project_permissions(db: &DatabaseConnection, project_id: &str) -> Result<(), String> {
-    for provider in ["mcp", "youtube"] {
+pub async fn delete_project_permissions(db: &DatabaseConnection, state: &PrivacyState, project_id: &str) -> Result<(), String> {
+    let mut active = state.0.lock().await;
+    for provider in ["mcp", "youtube", "groq", "openrouter"] {
+        active.revoke(project_id, provider);
         RecordRepository::delete(db, NAMESPACE.into(), key(project_id, provider)?)
             .await.map_err(|e| e.to_string())?;
     }
@@ -65,7 +68,7 @@ impl Default for ProjectPermission {
 fn key(project_id: &str, provider: &str) -> Result<String, String> {
     if project_id.is_empty() || project_id.len() > 160 ||
         !project_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) ||
-        !matches!(provider, "mcp" | "youtube") {
+        !matches!(provider, "mcp" | "youtube" | "groq" | "openrouter") {
         return Err("Invalid project or provider".into());
     }
     Ok(format!("{project_id}:{provider}"))
@@ -85,7 +88,36 @@ pub async fn require_mcp(db: &DatabaseConnection, project_id: &str) -> Result<()
 }
 
 #[derive(Default)]
-pub struct PrivacyState(tokio::sync::Mutex<HashMap<String, Vec<Weak<AtomicBool>>>>);
+pub struct PrivacyState(tokio::sync::Mutex<ActivePermissions>);
+
+#[derive(Default)]
+struct ActivePermissions {
+    youtube: HashMap<String, Vec<Weak<AtomicBool>>>,
+    cloud: HashMap<String, cloud::Operation>,
+    keys: HashMap<String, String>,
+}
+
+impl ActivePermissions {
+    fn revoke(&mut self, project_id: &str, provider: &str) {
+        if let Ok(key) = key(project_id, provider) {
+            if let Some(jobs) = self.youtube.remove(&key) {
+                for job in jobs.into_iter().filter_map(|w| w.upgrade()) {
+                    job.store(true, Ordering::Release);
+                }
+            }
+        }
+        self.cloud.retain(|_, op| {
+            let remove = op.project_id == project_id && op.provider == provider;
+            if remove { op.cancel.cancel(); }
+            !remove
+        });
+    }
+    fn revoke_provider(&mut self, provider: &str) {
+        self.cloud.retain(|_, op| {
+            if op.provider == provider { op.cancel.cancel(); false } else { true }
+        });
+    }
+}
 
 #[tauri::command]
 pub async fn get_project_privacy(
@@ -115,17 +147,13 @@ pub async fn set_project_privacy(
         revision: uuid::Uuid::new_v4().to_string(),
     };
     if enabled {
-        RecordRepository::put(&db.database, NAMESPACE.into(), key.clone(), Some(project_id), serde_json::to_value(&permission).map_err(|e| e.to_string())?)
+        RecordRepository::put(&db.database, NAMESPACE.into(), key.clone(), Some(project_id.clone()), serde_json::to_value(&permission).map_err(|e| e.to_string())?)
             .await.map_err(|e| e.to_string())?;
     } else {
         RecordRepository::delete(&db.database, NAMESPACE.into(), key.clone())
             .await.map_err(|e| e.to_string())?;
     }
-    if let Some(jobs) = active.remove(&key) {
-        for job in jobs.into_iter().filter_map(|w| w.upgrade()) {
-            job.store(true, Ordering::Release);
-        }
-    }
+    active.revoke(&project_id, &provider);
     Ok(if enabled { permission } else { ProjectPermission::default() })
 }
 
@@ -149,7 +177,7 @@ pub async fn authorize_youtube(app: &AppHandle, project_id: &str, cancelled: &Ar
     if cancelled.load(Ordering::Acquire) || get_permission(&db.database, project_id, "youtube").await? != permission {
         return Err("YouTube permission changed or import was cancelled.".into());
     }
-    let jobs = active.entry(key(project_id, "youtube")?).or_default();
+    let jobs = active.youtube.entry(key(project_id, "youtube")?).or_default();
     jobs.retain(|w| w.strong_count() > 0);
     jobs.push(Arc::downgrade(cancelled));
     Ok(())

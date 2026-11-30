@@ -1,0 +1,36 @@
+name: Privacy native dependency lock plan
+on:
+  push:
+    branches: [privacy/remove-vendor-surfaces]
+    paths: ['.github/workflows/privacy-cargo-lock-plan.yml']
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Resolve locked workspace dependency change
+        shell: bash
+        run: |
+          cd src-tauri
+          cp Cargo.lock /tmp/old.lock
+          cargo update --workspace
+          python - <<'PY'
+          import json,re
+          def blocks(path):
+              content=open(path).read()
+              header,*items=content.split('[[package]]')
+              def key(i):
+                  return tuple(re.findall(r'^(?:name|version|source) = "([^"]+)"',i,re.M))
+              return header, {key(i):i for i in items}
+          h,a=blocks('/tmp/old.lock')
+          h,b=blocks('Cargo.lock')
+          print("CARGO_ORDER="+json.dumps(list(b)))
+          print("CARGO_HEADER="+json.dumps(h))
+          for k,v in b.items():
+              if a.get(k)!=v: print("CARGO_CHANGED="+json.dumps([k,v]))
+          PY
