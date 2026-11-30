@@ -85,6 +85,31 @@ try {
     return r.ok && (await r.text()).trim() === "ok";
   });
   console.log("PASS packaged native HTTP health");
+  // The packaged server's actual rmcp transport must negotiate and expose tools.
+  const mcpUrl = "http://127.0.0.1:" + httpPort + "/mcp";
+  const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+  const mcpPost = body => fetch(mcpUrl, {
+    method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...body }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const initialized = await mcpPost({ id: 1, method: "initialize", params: {
+    protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "packaged-smoke", version: "1.0" },
+  } });
+  assert(initialized.ok, "MCP initialize status " + initialized.status);
+  const init = await initialized.json();
+  assert(init.result?.serverInfo?.name, "MCP initialize returned no server info");
+  const session = initialized.headers.get("mcp-session-id");
+  if (session) headers["Mcp-Session-Id"] = session;
+  headers["MCP-Protocol-Version"] = init.result.protocolVersion;
+  const notified = await mcpPost({ method: "notifications/initialized" });
+  assert(notified.ok, "MCP initialized notification status " + notified.status);
+  const listed = await mcpPost({ id: 2, method: "tools/list", params: {} });
+  assert(listed.ok, "MCP tools/list status " + listed.status);
+  const tools = (await listed.json()).result?.tools;
+  assert(tools?.some(tool => tool.name === "list_exports"), "MCP list_exports tool missing");
+  assert(tools?.some(tool => tool.name === "list_projects"), "MCP list_projects tool missing");
+  console.log("PASS packaged MCP initialize and tools/list (" + tools.length + " tools)");
+
   const webview = await poll("Rendered Tauri window and native IPC", async () => {
     const r = await fetch("http://127.0.0.1:" + debugPort + "/json/list", { signal: AbortSignal.timeout(2000) });
     const targets = await r.json();
