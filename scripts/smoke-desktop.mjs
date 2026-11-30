@@ -102,7 +102,7 @@ try {
   if (process.env.CLIPPER_DESKTOP_EXPORT_SMOKE === "1") {
     const runExport = mode => verifyDesktopExport({ evaluate: expression => evaluate(targetUrl, expression), poll, directory: profile, mode });
     await runExport("clean");
-    if (process.env.CLIPPER_DESKTOP_EXPORT_FAULT_MODE) await runExport(process.env.CLIPPER_DESKTOP_EXPORT_FAULT_MODE);
+    for (const mode of (process.env.CLIPPER_DESKTOP_EXPORT_FAULT_MODE || "").split(",").filter(Boolean)) await runExport(mode);
   }
 } catch (error) {
   console.error(output);

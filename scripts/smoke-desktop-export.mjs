@@ -8,6 +8,8 @@ import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
 
 export async function verifyDesktopExport({ evaluate, poll, directory, mode = "clean" }) {
+  const terminalMode = mode.startsWith("fail-");
+  const explicitSoftware = mode === "fail-explicit-software";
   const id = randomUUID();
   const mediaId = randomUUID();
   const name = "Frame identity desktop acceptance";
@@ -37,7 +39,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     await put("clipper-pipeline-steps", id, steps);
     await put("clipper-settings", id, { captions: { enabled: false }, branding: { kind: "off" },
       partsOverlay: { enabled: false }, formats: { enabledFormatIds: ["youtube"], quality: "standard",
-        resolutionCap: "720p", decodeAcceleration: "no-preference", encodeAcceleration: "no-preference",
+        resolutionCap: "720p", decodeAcceleration: explicitSoftware ? "prefer-software" : "no-preference", encodeAcceleration: "no-preference",
         skipExisting: false }, audio: { mute: false, fadeInSec: 0, fadeOutSec: 0, normalize: false } });
     await put("clipper-range-words", id, [{ text: "Selected", start: .705, end: 1 }, { text: "clip", start: 5, end: 5.295 }]);
     await put("clipper-clips", id + ":auto-parts", clip(0, 6));
@@ -58,7 +60,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     if (mode !== "clean") {
       // Read the actual future source picture using the independent decoder,
       // rather than relying on canvas access to the native asset URL.
-      const futureMode = mode.endsWith("-future");
+      const futureMode = mode.endsWith("-future") || terminalMode;
       let futureBytes = "";
       if (futureMode) {
         const raw = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", source,
@@ -73,22 +75,24 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       }
       await evaluate(`(() => {
         const futureMode = ${JSON.stringify(futureMode)};
+        const terminalMode = ${JSON.stringify(terminalMode)};
         const futureFrame = futureMode ? new VideoFrame(
           Uint8Array.from(atob(${JSON.stringify(futureBytes)}), c => c.charCodeAt(0)),
           { format: "RGBA", codedWidth: 320, codedHeight: 180, displayWidth: 1280, displayHeight: 720,
             timestamp: Math.round(62 / 30 * 1e6), duration: 33333 }
         ) : null;
         const NativeDecoder = globalThis.VideoDecoder;
-        const state = { injected: false, preferences: [], restore: () => { globalThis.VideoDecoder = NativeDecoder; futureFrame?.close(); } };
+        const state = { injected: false, injectionCount: 0, preferences: [], restore: () => { globalThis.VideoDecoder = NativeDecoder; futureFrame?.close(); } };
         globalThis.__clipperFault = state;
         globalThis.VideoDecoder = class extends NativeDecoder {
           constructor(init) {
             let count = 0, held = null, preference;
             super({ ...init, output: frame => {
               count++;
-              if (!state.injected && preference !== "prefer-software" && count === 33) {
+              if ((terminalMode || (!state.injected && preference !== "prefer-software")) && count === 33) {
                 if (futureMode) {
                   state.injected = true;
+                  state.injectionCount++;
                   state.swappedPts = [futureFrame.timestamp, frame.timestamp];
                   frame.close();
                   init.output(futureFrame.clone());
@@ -118,6 +122,27 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     }
     await poll("Actual Render button", () => click("^Render 1 clip.*1 output"), 30000);
     console.log("PASS actual render button clicked");
+    if (terminalMode) {
+      const error = await poll("Render failed closed in packaged UI", async () => {
+        const body = await evaluate("document.body.innerText");
+        return body.includes("Video decoder frame timeline mismatch") ? body : false;
+      }, 60000);
+      const persisted = await invoke("clipper_exports_list", { projectId: id });
+      const exportDir = await invoke("ensure_clipper_project_exports_dir", { projectId: id });
+      const mp4Files = (await readdir(exportDir)).filter(name => name.endsWith(".mp4"));
+      assert.equal(persisted.length, 0, "A terminal decode failure must not persist an export record");
+      assert.deepEqual(mp4Files, [], "A terminal decode failure must not leave an MP4");
+      const fault = await evaluate("({injected: __clipperFault.injected, injectionCount: __clipperFault.injectionCount, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
+      assert.deepEqual(fault.preferences, explicitSoftware ? ["prefer-software"] : ["no-preference", "prefer-software"]);
+      assert.equal(fault.injectionCount, explicitSoftware ? 1 : 2);
+      console.log("PASS packaged terminal decoder failure", mode, JSON.stringify(fault));
+      if (process.env.CLIPPER_DESKTOP_PROOF_DIR) {
+        const output = process.env.CLIPPER_DESKTOP_PROOF_DIR;
+        await mkdir(output, { recursive: true });
+        await writeFile(join(output, mode + ".json"), JSON.stringify({ fault, error, exportedFiles: mp4Files, persistedExports: 0 }, null, 2));
+      }
+      return;
+    }
     const record = await poll("Export persisted via native IPC", async () => {
       const records = await invoke("clipper_exports_list", { projectId: id });
       return records?.find(r => r.formatId === "youtube" && r.clipIndex === 0 && r.fileSize > 0) || false;
