@@ -235,7 +235,7 @@ export async function runAnalyzeFacesStage(
 
   endPostFace();
   if (input.skipSubjectAnalysis && session.faceActionBenchmark) {
-    await writeClipperFaceActionBenchmark(projectId, session.faceActionBenchmark.toTxt());
+    if (session.faceActionBenchmark.isActive()) await writeClipperFaceActionBenchmark(projectId, session.faceActionBenchmark.toTxt());
     session.faceActionBenchmark = null;
   }
   if (input.skipSubjectAnalysis) {

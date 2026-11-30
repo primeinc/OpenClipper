@@ -1,3 +1,4 @@
+import { FaceActionBenchmark } from "../../features/clipper/shared/face-action-benchmark.util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getLocalDiagnosticReport, isLocalDiagnosticsEnabled, recordLocalDiagnostic, setLocalDiagnosticsEnabled, isReplayCaptureEnabled, setReplayCaptureEnabled } from "./local-diagnostics.util";
 
@@ -31,4 +32,20 @@ it("keeps replay opt-in independent of general diagnostics", async () => {
   expect(isReplayCaptureEnabled()).toBe(true);
   await setReplayCaptureEnabled(false);
   expect(isReplayCaptureEnabled()).toBe(false);
+});
+
+it("a running benchmark cannot resume collection after disable then re-enable", async () => {
+  await setLocalDiagnosticsEnabled(true);
+  const benchmark = new FaceActionBenchmark();
+  benchmark.setMeta("private", "before-revoke");
+  expect(benchmark.toTxt()).toContain("before-revoke");
+  await setLocalDiagnosticsEnabled(false);
+  benchmark.setMeta("private", "after-revoke");
+  expect(benchmark.toTxt()).toBe("");
+  await setLocalDiagnosticsEnabled(true);
+  benchmark.setMeta("private", "after-reauthorize");
+  expect(benchmark.toTxt()).toBe("");
+  const fresh = new FaceActionBenchmark();
+  fresh.setMeta("private", "new-capture");
+  expect(fresh.toTxt()).toContain("new-capture");
 });

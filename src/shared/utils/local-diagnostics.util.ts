@@ -4,6 +4,8 @@ import { isTauri } from "./platform.util";
 type Field = string | number | boolean | null | undefined;
 type DiagnosticEvent = { at: string; event: string; fields: Record<string, Field> };
 let enabled = false;
+let diagnosticRevision = 0;
+export function localDiagnosticRevision(): number { return diagnosticRevision; }
 const events: DiagnosticEvent[] = [];
 const CAPACITY = 200;
 
@@ -11,9 +13,10 @@ export function isLocalDiagnosticsEnabled(): boolean { return enabled; }
 
 /** Session-only, explicit opt-in. No remote transport or persisted auto-enable. */
 export async function setLocalDiagnosticsEnabled(next: boolean): Promise<void> {
+  const revision = ++diagnosticRevision;
   if (!next) { enabled = false; events.length = 0; }
   if (isTauri()) await invoke("set_local_diagnostics_enabled", { enabled: next });
-  enabled = next;
+  if (revision === diagnosticRevision) enabled = next;
 }
 export function recordLocalDiagnostic(event: string, fields: Record<string, Field> = {}): void {
   if (!enabled) return;

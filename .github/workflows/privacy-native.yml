@@ -208,3 +208,5 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 # Verify actual local render, native interchange, consent dialogs and runtime egress; publish only after tests.
+
+# Revocation race, benchmark epoch and publication cancellation smoke coverage.

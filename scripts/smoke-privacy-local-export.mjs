@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { copyFile, readFile, stat, readdir, rm } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
 
-export async function verifyDesktopExport({ evaluate, poll, directory }) {
+export async function verifyDesktopExport({ evaluate, poll, directory, nativeDialog, reject }) {
   const id = randomUUID();
   const mediaId = randomUUID();
   const name = "Frame identity desktop acceptance";
@@ -72,6 +72,23 @@ export async function verifyDesktopExport({ evaluate, poll, directory }) {
     const expectedPts = selected.map(i => Math.max(0, i / 30 - .705));
     assertFrameTimeline(actual, selected, expectedPts, "privacy packaged local render");
     console.log("PASS 138 rendered pictures and their presentation timestamps");
+    const publish = {exportId:record.id,provider:"youtube-publish",title:"Synthetic local privacy fixture",description:"",privacyStatus:"private",madeForKids:false,retryUncertain:false};
+    await reject("publish_direct_export",{input:publish},/enable|privacy/i);
+    const grant={projectId:id,provider:"youtube-publish",enabled:true,remind:true};
+    await nativeDialog("set_project_privacy",grant,"Project privacy");
+    await invoke("set_cloud_key",{provider:"youtube-publish",apiKey:"privacy-smoke-not-a-real-key",remember:false});
+    try {
+      await reject("publish_direct_export",{input:{...publish,provider:"x-publish",privacyStatus:null,madeForKids:null}},/enable|privacy/i);
+      await nativeDialog("publish_direct_export",{input:publish},"Confirm publication","Cancel");
+      const receipts=await invoke("clipper_export_publishes_list",{exportId:record.id});
+      assert.deepEqual(receipts,[],"Cancelled publication created a receipt");
+      await invoke("set_project_privacy",{...grant,enabled:false});
+      await reject("publish_direct_export",{input:publish},/enable|privacy/i);
+    } finally {
+      await invoke("set_project_privacy",{...grant,enabled:false});
+      await invoke("clear_cloud_key",{provider:"youtube-publish"});
+    }
+    console.log("PASS real rendered export publication denied by default, isolated by provider, cancellable before egress, and revoked");
     const projectDir = await invoke("ensure_clipper_project_data_dir", { projectId: id });
     await copyFile(source, join(projectDir, "clip-trimmed.mp4"));
     const cut = await invoke("extract_clipper_studio_clip", {projectId:id,startSec:2,endSec:4});

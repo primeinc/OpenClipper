@@ -259,7 +259,7 @@ try {
   const connection=await nativeDialog("set_mcp_http_enabled",{enabled:true},"Enable local HTTP MCP");
   assert.match(connection.url,/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
   const initialize={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",capabilities:{},clientInfo:{name:"privacy-smoke",version:"1"}}};
-  const request=(headers)=>fetch(connection.url,{method:"POST",headers:{"accept":"application/json, text/event-stream","content-type":"application/json",...headers},body:JSON.stringify(initialize),signal:AbortSignal.timeout(5000)});
+  const request=(headers)=>fetch(connection.url,{method:"POST",headers:{"accept":"application/json, text/event-stream","content-type":"application/json","connection":"close",...headers},body:JSON.stringify(initialize),signal:AbortSignal.timeout(5000)});
   assert.equal((await request({})).status,401);
   assert.equal((await request({Authorization:"Bearer wrong"})).status,401);
   assert.equal((await request({Authorization:"Bearer "+connection.token,Origin:"https://example.invalid"})).status,403);
@@ -268,7 +268,10 @@ try {
   assert.equal(studio.status,404);
   await invoke("set_mcp_http_enabled",{enabled:false});
   assert.equal(await invoke("get_mcp_http_connection"),null);
-  await assert.rejects(request({Authorization:"Bearer "+connection.token}));
+  await poll("MCP listener stopped",async()=>{
+    try { await request({Authorization:"Bearer "+connection.token}); return false; }
+    catch { return true; }
+  },5000);
   console.log("PASS optional real HTTP MCP with native confirmation, bearer authorization, browser origin rejection, no Studio routes, stop revocation");
 
   const writeCapture={projectId:id,fileName:"autoflip_input.json",contents:"{}"};
@@ -279,7 +282,7 @@ try {
   await reject("write_clipper_project_data_file",writeCapture);
   console.log("PASS independent default-off replay writes through real native IPC");
 
-  await verifyDesktopExport({evaluate:expression=>evaluate(targetUrl,expression,15000),poll,directory:profile});
+  await verifyDesktopExport({evaluate:expression=>evaluate(targetUrl,expression,15000),poll,directory:profile,nativeDialog,reject});
   const unexpected=attempts.filter(line=>/groq|openrouter|grepcut|sentry|google-analytics|youtube|googlevideo|googleapis|api\.x\.com|privacy-smoke\.invalid/i.test(line)&&line!=="CONNECT api.groq.com:443 HTTP/1.1");
   assert.deepEqual(unexpected,[],"Unexpected provider/telemetry proxy attempts after restored local workflows");
   await invoke("remove_clipper_project_data_dir",{projectId:id});

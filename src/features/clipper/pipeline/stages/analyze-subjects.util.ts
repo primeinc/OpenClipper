@@ -282,6 +282,6 @@ async function writeFaceActionBenchmarkIfPresent(session: ClipperSession, projec
   const benchmark = session.faceActionBenchmark;
   if (!benchmark) return;
   benchmark.setMeta("subjectSampleCountFinal", session.smartCropAnalysis ? primaryAspectTrackSampleCount(session.smartCropAnalysis) : 0);
-  await writeClipperFaceActionBenchmark(projectId, benchmark.toTxt());
+  if (benchmark.isActive()) await writeClipperFaceActionBenchmark(projectId, benchmark.toTxt());
   session.faceActionBenchmark = null;
 }

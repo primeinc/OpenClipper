@@ -49,7 +49,25 @@ impl Drop for Running {
     fn drop(&mut self) { self.cancel.cancel(); self.task.abort(); }
 }
 #[derive(Default)]
-pub struct McpHttpState(tokio::sync::Mutex<Option<Running>>);
+struct HttpInner {
+    running: Option<Running>,
+    revision: u64,
+}
+impl HttpInner {
+    fn stop(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.running.take();
+    }
+    fn clear_finished(&mut self) {
+        if self.running.as_ref().is_some_and(|r| r.task.is_finished()) { self.stop(); }
+    }
+    fn check_confirmation(&self, revision: u64) -> Result<(), String> {
+        if self.revision != revision { return Err("HTTP MCP permission changed during confirmation".into()); }
+        Ok(())
+    }
+}
+#[derive(Default)]
+pub struct McpHttpState(tokio::sync::Mutex<HttpInner>);
 
 async fn start(database: Arc<DatabaseConnection>) -> Result<Running,String> {
     // The OS chooses an available loopback port. No env override or LAN binding.
@@ -77,31 +95,48 @@ async fn start(database: Arc<DatabaseConnection>) -> Result<Running,String> {
 #[tauri::command]
 pub async fn get_mcp_http_connection(state: State<'_,McpHttpState>) -> Result<Option<HttpConnection>,String> {
     let mut current = state.0.lock().await;
-    if current.as_ref().is_some_and(|r|r.task.is_finished()) { current.take(); }
-    Ok(current.as_ref().map(|r|r.connection.clone()))
+    current.clear_finished();
+    Ok(current.running.as_ref().map(|r|r.connection.clone()))
 }
 
 #[tauri::command]
 pub async fn set_mcp_http_enabled(app:AppHandle, db:State<'_,LocalDb>, state:State<'_,McpHttpState>, enabled:bool)
     -> Result<Option<HttpConnection>,String> {
-    let mut current=state.0.lock().await;
-    if !enabled { current.take(); return Ok(None); }
-    if let Some(r)=current.as_ref().filter(|r|!r.task.is_finished()) { return Ok(Some(r.connection.clone())); }
-    current.take();
+    let revision = {
+        let mut current=state.0.lock().await;
+        if !enabled { current.stop(); return Ok(None); }
+        current.clear_finished();
+        if let Some(r)=current.running.as_ref() { return Ok(Some(r.connection.clone())); }
+        current.revision
+    };
+    // Do not hold the state lock across a native dialog. Revocation must
+    // invalidate a pending confirmation rather than waiting for it.
     let approved=tauri::async_runtime::spawn_blocking(move||app.dialog()
         .message("Start a loopback-only MCP HTTP service for this session? Clients must know its random bearer token. Only projects with explicit MCP access are exposed. External clients may forward approved data elsewhere. Stop HTTP in Settings to revoke the token.")
         .title("Enable local HTTP MCP").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show())
         .await.map_err(|_|"Privacy confirmation failed".to_string())?;
     if !approved {return Err("HTTP MCP enable cancelled".into());}
+    let mut current=state.0.lock().await;
+    current.check_confirmation(revision)?;
     let running=start(Arc::new(db.database.clone())).await?;
     let connection=running.connection.clone();
-    *current=Some(running);
+    current.revision = current.revision.wrapping_add(1);
+    current.running=Some(running);
     Ok(Some(connection))
 }
 
 #[cfg(test)]
 mod privacy_http_tests {
     use super::*;
+    #[test]
+    fn stop_invalidates_pending_enable_even_when_already_off() {
+        let mut inner = HttpInner::default();
+        let revision = inner.revision;
+        inner.stop();
+        assert!(inner.running.is_none());
+        assert!(inner.check_confirmation(revision).is_err());
+        assert!(inner.check_confirmation(inner.revision).is_ok());
+    }
     #[tokio::test]
     async fn live_loopback_requires_token_and_rejects_browser_origins_and_studio_routes() {
         let path=std::env::temp_dir().join(format!("mcp-privacy-{}.sqlite3",uuid::Uuid::new_v4()));
