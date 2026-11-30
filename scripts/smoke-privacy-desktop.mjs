@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, createConnection } from "node:net";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -276,9 +276,9 @@ try {
   wav.write("data",36);wav.writeUInt32LE(32000,40);
   const ownName="transcribe-audio-"+randomUUID()+".wav", foreignName="transcribe-audio-"+randomUUID()+".wav";
   for (const [projectId,fileName] of [[id,ownName],[id2,foreignName]]) {
-    await invoke("ensure_clipper_project_data_dir",{projectId});
+    await invoke("write_clipper_project_data_bytes",{projectId,fileName,contents:Array.from(wav)});
     const path=await invoke("get_clipper_project_data_file_path",{projectId,fileName});
-    await writeFile(path,wav);
+    assert.deepEqual(await readFile(path),wav,"Native fixture bytes differ");
   }
   const audioOperation={...operation,purpose:"transcription"};
   const beforeScope=attempts.length;
