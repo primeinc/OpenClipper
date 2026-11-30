@@ -125,7 +125,7 @@ export async function runAnalyzeFacesStage(
       session.faceActionBenchmark.setMeta("skipSubjectAnalysis", skipSubjectAnalysis);
     }
     const benchmark = session.faceActionBenchmark;
-    benchmark.enterPhase(faceDetectSkipped ? "subject-extraction-only" : "face-subject-analysis");
+    benchmark?.enterPhase(faceDetectSkipped ? "subject-extraction-only" : "face-subject-analysis");
 
     const endFaceAnalysis = clipperTimer(`pipeline[${runId}]: face+subject analysis`);
     const nativePath = getNativeFilePath(session.rangeTrimmedFile ?? session.sourceFile);
@@ -140,7 +140,7 @@ export async function runAnalyzeFacesStage(
       detectActiveSpeaker: !!session.detectActiveSpeaker && !skipSubjectAnalysis,
       onPhase: (message) => reporter.stage("analyzing-faces", message),
       onNativePhase: (phase) => {
-        benchmark.enterPhase(phase);
+        benchmark?.enterPhase(phase);
         // "winml" is a synthetic start marker from prefill — not a UI sub-phase.
         if (phase === "winml") return;
         lastNativePhase = phase;
@@ -158,25 +158,25 @@ export async function runAnalyzeFacesStage(
 
     if (summary.activeSpeaker) {
       const speaker = summary.activeSpeaker;
-      benchmark.setMeta("activeSpeakerElapsedMs", speaker.elapsedMs);
-      benchmark.setMeta("activeSpeakerDecodeMs", speaker.decodeMs);
-      benchmark.setMeta("activeSpeakerFeaturesMs", speaker.featuresMs);
-      benchmark.setMeta("activeSpeakerInferenceMs", speaker.inferenceMs);
-      benchmark.setMeta("activeSpeakerAnalyzedSeconds", Number(speaker.analyzedSeconds.toFixed(3)));
-      benchmark.setMeta("activeSpeakerWindows", speaker.windows);
-      benchmark.setMeta("activeSpeakerSkippedBlocks", speaker.skippedBlocks);
-      benchmark.setMeta("activeSpeakerPeakWorkingSetMib", speaker.peakWorkingSetMib);
-      benchmark.setMeta("activeSpeakerScoredSamples", speaker.samples.length);
-      benchmark.setMeta("activeSpeakerDisabledReason", speaker.disabledReason ?? null);
+      benchmark?.setMeta("activeSpeakerElapsedMs", speaker.elapsedMs);
+      benchmark?.setMeta("activeSpeakerDecodeMs", speaker.decodeMs);
+      benchmark?.setMeta("activeSpeakerFeaturesMs", speaker.featuresMs);
+      benchmark?.setMeta("activeSpeakerInferenceMs", speaker.inferenceMs);
+      benchmark?.setMeta("activeSpeakerAnalyzedSeconds", Number(speaker.analyzedSeconds.toFixed(3)));
+      benchmark?.setMeta("activeSpeakerWindows", speaker.windows);
+      benchmark?.setMeta("activeSpeakerSkippedBlocks", speaker.skippedBlocks);
+      benchmark?.setMeta("activeSpeakerPeakWorkingSetMib", speaker.peakWorkingSetMib);
+      benchmark?.setMeta("activeSpeakerScoredSamples", speaker.samples.length);
+      benchmark?.setMeta("activeSpeakerDisabledReason", speaker.disabledReason ?? null);
     }
-    benchmark.setMeta("engine", "winml");
-    benchmark.setMeta("faceDevice", summary.faceDevice);
-    benchmark.setMeta("objectDevice", summary.objectDevice);
-    benchmark.setMeta("poseDevice", summary.poseDevice);
-    benchmark.setMeta("faceSampleCount", summary.faceSampleCount);
-    benchmark.setMeta("subjectSampleCount", summary.subjectSampleCount);
-    benchmark.setNativeMetrics(summary.metrics as unknown as Record<string, unknown>);
-    benchmark.enterPhase("post-face");
+    benchmark?.setMeta("engine", "winml");
+    benchmark?.setMeta("faceDevice", summary.faceDevice);
+    benchmark?.setMeta("objectDevice", summary.objectDevice);
+    benchmark?.setMeta("poseDevice", summary.poseDevice);
+    benchmark?.setMeta("faceSampleCount", summary.faceSampleCount);
+    benchmark?.setMeta("subjectSampleCount", summary.subjectSampleCount);
+    benchmark?.setNativeMetrics(summary.metrics as unknown as Record<string, unknown>);
+    benchmark?.enterPhase("post-face");
 
     if (options.signal.aborted) {
       throw new DOMException("Conversion aborted", "AbortError");
