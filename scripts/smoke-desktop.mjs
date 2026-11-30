@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -14,7 +14,7 @@ const expected = JSON.parse(await readFile("package.json", "utf8")).version;
 for (const file of ["open-clipper.exe", "open-clipper-mcp.exe", "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_ort.dll", "DirectML.dll"]) {
   assert((await stat(join(dir, file))).size > 0, "Missing packaged " + file);
 }
-assert.equal((await readFile(join(dir, "source-revision.txt"), "utf8")).trim(), process.env.GITHUB_SHA);
+assert.equal((await readFile(join(dir, "source-revision.txt"), "utf8")).trim(), process.argv[3] ?? process.env.GITHUB_SHA);
 async function freePort() {
   const server = createServer();
   await new Promise((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", ok); });
@@ -85,7 +85,7 @@ try {
     return r.ok && (await r.text()).trim() === "ok";
   });
   console.log("PASS packaged native HTTP health");
-  await poll("Rendered Tauri window and native IPC", async () => {
+  const webview = await poll("Rendered Tauri window and native IPC", async () => {
     const r = await fetch("http://127.0.0.1:" + debugPort + "/json/list", { signal: AbortSignal.timeout(2000) });
     const targets = await r.json();
     for (const target of targets.filter(t => t.type === "page" && t.webSocketDebuggerUrl)) {
@@ -93,11 +93,50 @@ try {
         "(async()=>({rendered:!!document.getElementById('root')?.childElementCount,version:await window.__TAURI__?.core?.invoke('get_app_version')}))()");
       if (actual?.rendered && actual.version === expected) {
         console.log("PASS packaged React UI and native IPC version " + expected + " at " + target.url);
-        return true;
+        return target.webSocketDebuggerUrl;
       }
     }
     return false;
   }, 90000);
+  // Same B-frame boundary matrix as the native unit test, now through the
+  // packaged Windows executable's actual IPC command and independent decoder.
+  const fixtureDir = await mkdtemp(join(tmpdir(), "clipper-native-ipc-"));
+  try {
+    const source = join(fixtureDir, "source.mp4");
+    const ffmpeg = args => {
+      const p = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args],
+        { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+      assert.equal(p.status, 0, p.error?.message ?? p.stderr);
+      return p.stdout;
+    };
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+      "-t", "2.4", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+      "-bf", "3", "-b_strategy", "0", "-g", "36", "-sc_threshold", "0", "-c:a", "aac", source]);
+    const invoke = (command, args) => evaluate(webview,
+      "(async()=>await window.__TAURI__.core.invoke(" + JSON.stringify(command) + "," + JSON.stringify(args) + "))()");
+    const snapped = await invoke("snap_clipper_to_keyframe", {filePath:source,startTime:1.31});
+    assert(Math.abs(snapped - 1.2) < 1e-9, "Unexpected second keyframe: " + snapped);
+    const hashes = (file, start, end) => ffmpeg(["-i", file, "-map", "0:v:0",
+      "-vf", "trim=start=" + start.toFixed(6) + ":end=" + end.toFixed(6),
+      "-an", "-fps_mode", "passthrough", "-f", "framemd5", "-"])
+      .split(/\r?\n/).filter(line => line && !line.startsWith("#"))
+      .map(line => line.split(",").at(-1).trim());
+    for (const [index, [startTime, endTime, count]] of [[0,.495,15],[snapped,1.695,15],
+      [snapped,1.7,15],[snapped,2.4,36]].entries()) {
+      const expr = "(async()=>{const data=await window.__TAURI__.core.invoke('extract_clipper_segment',"
+        + JSON.stringify({filePath: source, startTime, endTime})
+        + ");return Array.from(new Uint8Array(data));})()";
+      const bytes = await evaluate(webview, expr);
+      assert(Array.isArray(bytes) && bytes.length > 0, "Missing native MP4 response");
+      const trimmed = join(fixtureDir, "range-" + index + ".mp4");
+      await writeFile(trimmed, Uint8Array.from(bytes));
+      const expected = hashes(source, startTime, endTime);
+      assert.equal(expected.length, count);
+      assert.deepEqual(hashes(trimmed, 0, endTime-startTime), expected, "Windows packaged IPC lost or changed frames");
+      console.log("PASS packaged native trim " + startTime + ".." + endTime + ": " + count + " exact decoded frames");
+    }
+  } finally { await rm(fixtureDir, { recursive:true, force:true }); }
 } catch (error) {
   console.error(output);
   throw error;
