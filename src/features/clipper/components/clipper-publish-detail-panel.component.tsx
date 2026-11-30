@@ -174,7 +174,7 @@ export function ClipperPublishDetailPanel({
         readOnly={metadataReadOnly}
       />
 
-      <ClipperDirectPublish key={item.id} item={item} unavailable={mediaLoading || result.isMissing} />
+      <ClipperDirectPublish key={item.id} item={item} unavailable={mediaLoading || !!result.isMissing} />
 
       <VStack
         align="stretch"

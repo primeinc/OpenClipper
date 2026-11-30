@@ -3,7 +3,7 @@ pub mod cloud;
 mod credentials;
 pub mod external_links;
 pub mod publish;
-use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
+use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -98,7 +98,8 @@ pub async fn get_permission(db: &DatabaseConnection, project_id: &str, provider:
     let raw = RecordRepository::get(db, NAMESPACE.into(), key(project_id, provider)?)
         .await.map_err(|e| e.to_string())?;
     Ok(raw.and_then(|v| serde_json::from_value::<ProjectPermission>(v).ok())
-        .filter(|p| p.enabled && !p.revision.is_empty())
+        .filter(|p| !p.revision.is_empty())
+        .map(|mut p| { if !p.enabled { p.remind = true; } p })
         .unwrap_or_default())
 }
 
@@ -115,6 +116,8 @@ struct ActivePermissions {
     youtube: HashMap<String, Vec<Weak<AtomicBool>>>,
     cloud: HashMap<String, cloud::Operation>,
     keys: HashMap<String, String>,
+    credential_revisions: HashMap<String, u64>,
+    blocked_credentials: HashSet<String>,
     publishes: HashMap<(String,String), publish::PublishJob>,
 }
 
@@ -196,15 +199,16 @@ pub async fn set_project_privacy(
         remind: !enabled || !previous.enabled || provider == "mcp" || remind,
         revision: uuid::Uuid::new_v4().to_string(),
     };
-    if enabled {
-        RecordRepository::put(&db.database, NAMESPACE.into(), key.clone(), Some(project_id.clone()), serde_json::to_value(&permission).map_err(|e| e.to_string())?)
-            .await.map_err(|e| e.to_string())?;
-    } else {
-        RecordRepository::delete(&db.database, NAMESPACE.into(), key.clone())
+    // Persist the disabled revision too. A revoke while an enable dialog is
+    // open must invalidate that dialog, even when access was already off.
+    // Unknown/deleted projects cannot acquire a new grant or tombstone.
+    if enabled || ProjectRepository::get(&db.database, &project_id, SHARED_WORKSPACE_OWNER_ID)
+        .await.map_err(|e| e.to_string())?.is_some() {
+        RecordRepository::put(&db.database, NAMESPACE.into(), key, Some(project_id.clone()), serde_json::to_value(&permission).map_err(|e| e.to_string())?)
             .await.map_err(|e| e.to_string())?;
     }
     active.revoke(&project_id, &provider);
-    Ok(if enabled { permission } else { ProjectPermission::default() })
+    Ok(permission)
 }
 
 pub async fn authorize_youtube(app: &AppHandle, project_id: &str, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
@@ -258,6 +262,20 @@ mod tests {
         assert!(key("project-a", "other").is_err());
     }
 
+    #[tokio::test]
+    async fn privacy_disabled_revision_invalidates_stale_enable() {
+        let path = std::env::temp_dir().join(format!("privacy-revision-{}.sqlite3", uuid::Uuid::new_v4()));
+        let db = crate::storage::database::connect_database_at_path(path.clone()).await.unwrap();
+        let previous = get_permission(&db.database, "project-a", "groq").await.unwrap();
+        let revoked = ProjectPermission { enabled: false, remind: false, revision: "revoked".into() };
+        RecordRepository::put(&db.database, NAMESPACE.into(), key("project-a", "groq").unwrap(), Some("project-a".into()), serde_json::to_value(revoked).unwrap()).await.unwrap();
+        let current = get_permission(&db.database, "project-a", "groq").await.unwrap();
+        assert!(!current.enabled && current.remind);
+        assert_ne!(previous, current);
+        assert_eq!(current.revision, "revoked");
+        db.database.close().await.unwrap();
+        let _ = std::fs::remove_file(path);
+    }
     #[tokio::test]
     async fn permission_does_not_inherit_between_projects_or_providers() {
         let path = std::env::temp_dir().join(format!("privacy-{}.sqlite3", uuid::Uuid::new_v4()));

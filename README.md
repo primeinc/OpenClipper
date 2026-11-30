@@ -2,7 +2,7 @@
 
 A local-first Windows desktop video editor based on [Open Clipper by GrepCut](https://github.com/GrepCut/OpenClipper). This fork removes Studio, vendor account and publishing features, telemetry, upstream update services and automatic network access. The original MIT license and attribution remain intact.
 
-**Read the [privacy contract](docs/PRIVACY.md) before using optional connections.** Local editing, reframing, captions, batch rendering and local file exports remain available. Cloud providers, YouTube imports, MCP project access, model downloads and local diagnostics are off by default. A cloud provider must be enabled for the individual project; reminders are on until separately disabled for that provider. API credentials are session-only.
+**Read the [privacy contract](docs/PRIVACY.md) before using optional connections.** Local editing, reframing, captions, batch rendering and local file exports remain available. Cloud providers, YouTube imports, MCP project access, model downloads and local diagnostics are off by default. A cloud provider must be enabled for the individual project; reminders are on until separately disabled for that provider. API credentials are session-only by default, with a separate opt-in to Windows Credential Manager.
 
 ## Features
 
@@ -10,7 +10,9 @@ A local-first Windows desktop video editor based on [Open Clipper by GrepCut](ht
 - Local Parakeet or Whisper transcription and MDX vocals isolation; install missing models explicitly.
 - Native subject tracking and autoreframing; multiple output aspect ratios.
 - Transcript editing, caption styling and local batch rendering.
-- Optional YouTube import, Groq/OpenRouter transcription and local MCP stdio, with project-scoped consent.
+- Local editing-package export and export management graph; no Studio website transfer.
+- Optional YouTube import, Groq/OpenRouter transcription, direct YouTube/X publishing and MCP, with project-scoped consent.
+- Optional local diagnostic/replay captures, authenticated loopback MCP HTTP, explicit external links and manual signed updates, off at launch.
 
 ## First run
 
@@ -49,11 +51,11 @@ No vendor backend or account configuration is required. See [DirectML (Windows G
 | Launch an existing fast build | `npm run tauri:preview:fast` |
 | Frontend verification | `npm test`, `npx tsc --noEmit`, `npm run build:tauri` |
 
-The privacy edition does not produce vendor updater artifacts. Use only the independent privacy branch's verified builds, not the upstream download or release service.
+No default updater feed or automatic checks. Optional manual signed updates use a user-approved HTTPS feed, artifact origin and independently verified signing key. Use only the independent privacy branch's verified builds.
 
 ## MCP
 
-Local stdio only, using the separately launched `open-clipper-mcp.exe`. There is no HTTP listener. Explicitly enable MCP for each project before exposing its transcript or export metadata to an external client. The client may have its own network connections; its privacy policy is independent.
+Local stdio uses the separately launched `open-clipper-mcp.exe`. Optional authenticated loopback HTTP can be enabled for the session on the MCP screen; copy the provided address and bearer token into a compatible client. No listener starts automatically. Explicitly enable MCP for each project before exposing its transcript or export metadata to an external client. The client may have its own network connections; its privacy policy is independent.
 
 ```powershell
 node scripts/stage-open-clipper-mcp.mjs

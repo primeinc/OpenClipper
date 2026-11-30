@@ -43,7 +43,7 @@ pub struct KeyStatus {
 }
 
 fn key_status(active: &ActivePermissions, provider: String) -> Result<KeyStatus,String> {
-    let remembered=credentials::read(&provider)?.is_some();
+    let remembered=!active.blocked_credentials.contains(&provider) && credentials::read(&provider)?.is_some();
     let configured=active.keys.contains_key(&provider)||remembered;
     Ok(KeyStatus {
         is_key_configured: configured,
@@ -54,6 +54,7 @@ fn key_status(active: &ActivePermissions, provider: String) -> Result<KeyStatus,
     })
 }
 pub(super) fn available_key(active:&ActivePermissions,provider:&str)->Result<String,String>{
+    if active.blocked_credentials.contains(provider) { return Err("Credential removal failed; re-enter or remove the saved credential in Windows Credential Manager".into()); }
     if let Some(key)=active.keys.get(provider){return Ok(key.clone());}
     credentials::read(provider)?.ok_or("Enter a provider credential in Settings first".into())
 }
@@ -71,6 +72,7 @@ pub async fn set_cloud_key(app:AppHandle,state: State<'_, PrivacyState>, provide
         return Err("Invalid API key".into());
     }
     let remember=remember.unwrap_or(false);
+    let previous_revision = *state.0.lock().await.credential_revisions.get(&provider).unwrap_or(&0);
     if remember {
         let message=format!("Remember the {provider} credential in Windows Credential Manager for your current Windows user on this device? Other programs running as this user may be able to access the vault. This does not enable any project's cloud access.");
         let accepted=tauri::async_runtime::spawn_blocking(move||app.dialog().message(message)
@@ -79,9 +81,14 @@ pub async fn set_cloud_key(app:AppHandle,state: State<'_, PrivacyState>, provide
         if !accepted{return Err("Credential persistence cancelled".into());}
     }
     let mut active = state.0.lock().await;
+    if *active.credential_revisions.get(&provider).unwrap_or(&0) != previous_revision {
+        return Err("Credential changed during confirmation; retry".into());
+    }
+    active.revoke_provider(&provider);
+    active.credential_revisions.insert(provider.clone(), previous_revision.wrapping_add(1));
     // A new session-only credential replaces (and deletes) any saved copy.
     if remember{credentials::write(&provider,value)?;}else{credentials::remove(&provider)?;}
-    active.revoke_provider(&provider);
+    active.blocked_credentials.remove(&provider);
     active.keys.insert(provider.clone(), value.to_string());
     key_status(&active, provider)
 }
@@ -91,7 +98,12 @@ pub async fn clear_cloud_key(state: State<'_, PrivacyState>, provider: String) -
     let mut active = state.0.lock().await;
     active.revoke_provider(&provider);
     active.keys.remove(&provider);
-    credentials::remove(&provider)
+    let revision = active.credential_revisions.entry(provider.clone()).or_default();
+    *revision = revision.wrapping_add(1);
+    active.blocked_credentials.insert(provider.clone());
+    credentials::remove(&provider)?;
+    active.blocked_credentials.remove(&provider);
+    Ok(())
 }
 #[tauri::command]
 pub async fn begin_cloud_operation(
