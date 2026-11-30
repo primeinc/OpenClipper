@@ -79,6 +79,12 @@ jobs:
             throw 'Upstream fixture blob hash mismatch'
           }
           "CLIPPER_UPSTREAM_REORDER_FIXTURE=$path" >> $env:GITHUB_ENV
+          $vp9 = Join-Path $env:RUNNER_TEMP 'vp9-hidden-frames.mkv'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vanilagy/mediabunny/b4f11e6e5308ad50f338aeee91d81bd952e6e1e1/test/public/vp9-hidden-frames.mkv' -OutFile $vp9
+          if ((git hash-object $vp9) -ne 'b33c365315bc9b2cf77ae169627858ce5fb6c289') {
+            throw 'Upstream VP9 fixture blob hash mismatch'
+          }
+          "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> $env:GITHUB_ENV
       - name: Real Windows Edge media regression
         env:
           CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
