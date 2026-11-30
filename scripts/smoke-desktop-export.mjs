@@ -37,7 +37,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory }) {
       partsOverlay: { enabled: false }, formats: { enabledFormatIds: ["youtube"], quality: "standard",
         resolutionCap: "720p", decodeAcceleration: "no-preference", encodeAcceleration: "no-preference",
         skipExisting: false }, audio: { mute: false, fadeInSec: 0, fadeOutSec: 0, normalize: false } });
-    await put("clipper-range-words", id, []);
+    await put("clipper-range-words", id, [{ text: "Selected", start: .705, end: 1 }, { text: "clip", start: 5, end: 5.295 }]);
     await put("clipper-clips", id + ":auto-parts", clip(0, 6));
     await put("clipper-clips", id + ":manual", clip(.705, 5.295));
     await put("clipper-render-queue", id, { 0: ["youtube"] });
@@ -50,7 +50,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory }) {
       if (!el) return false;
       el.click(); return true;
     })()`);
-    await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 120000);
+    await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI");
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
     await poll("Actual Render button", () => click("^Render 1 clip.*1 output"), 30000);
