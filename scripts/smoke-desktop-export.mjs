@@ -18,6 +18,7 @@ const CASES = {
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
+  "native-pan-sar": { pan: true, sar: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   clean: {},
   "native-bframes": {},
   "native-monotonic": { bFrames: 0 },
@@ -34,7 +35,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -53,7 +54,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     start = 0;
     end = duration;
   } else if (pan) {
-    makePanVideo(source, frameCount);
+    makePanVideo(source, frameCount, sar);
     duration = frameCount / 30;
     start = .705;
     end = duration - .705;
