@@ -48,51 +48,7 @@ const mergedEnv = {
   ...process.env,
 };
 
-const preparedReleasePath = resolve(
-  rootDir,
-  "release_automation",
-  "prepared_release.json",
-);
-const tauriConfigPath = resolve(rootDir, "src-tauri", "tauri.conf.json");
-
-function readJsonIfExists(filePath) {
-  if (!existsSync(filePath)) return null;
-
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch (error) {
-    console.warn(
-      `[release] Failed to parse ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return null;
-  }
-}
-
-function warnIfReleaseVersionWasNotPrepared() {
-  const preparedRelease = readJsonIfExists(preparedReleasePath);
-  const tauriConfig = readJsonIfExists(tauriConfigPath);
-  const preparedVersion = preparedRelease?.version;
-  const manifestVersion = tauriConfig?.version;
-
-  if (!preparedVersion) {
-    console.warn(
-      "[release] No prepared desktop release metadata found. `npm run tauri:build` is a low-level build; use `npm run release:desktop` for release builds.",
-    );
-    return;
-  }
-
-  if (!manifestVersion || preparedVersion !== manifestVersion) {
-    console.warn(
-      `[release] Prepared version (${preparedVersion ?? "missing"}) does not match src-tauri/tauri.conf.json (${manifestVersion ?? "missing"}). Release builds should start with \`npm run release:prepare\`.`,
-    );
-  }
-}
-
 const tauriArgs = [mode];
-
-if (mode === "build") {
-  warnIfReleaseVersionWasNotPrepared();
-}
 
 tauriArgs.push(...forwardedArgs);
 

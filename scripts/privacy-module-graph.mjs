@@ -22,6 +22,15 @@ for(const file of files){
 const seen=new Set();
 function visit(file){ if(seen.has(file))return; seen.add(file); for(const dep of edges.get(file)||[])visit(dep); }
 visit(path.join(root,"main.tsx"));
-for (const file of files.filter(x=>x.endsWith(".test.ts")||x.endsWith(".test.tsx")))visit(path.resolve(file));
+for (const file of files.filter(x=>/\.(?:test|spec)\.tsx?$/.test(x)))visit(path.resolve(file));
 const unreachable=files.map(x=>path.resolve(x)).filter(x=>!seen.has(x)).map(x=>path.relative(cwd,x).replaceAll("\\","/"));
 console.log("UNREACHABLE_MODULES="+JSON.stringify(unreachable));
+
+const roots = files.map(f=>path.resolve(f)).filter(f=>!seen.has(f)).filter(f=>{
+  const p=path.relative(cwd,f).replaceAll("\\","/");
+  return /src\/features\/authentication\/|src\/features\/settings\/(?:app-update|delete-account)|(?:^|\/)(?:clipper-(?:social-publish|publish-|integrations-view|owner-channel)|use-clipper-(?:social-publish|publish-)|use-publish-upload|run-clipper-social-publish|resolve-owner-publish|refresh-all-integrations|use-integrations-refresh|use-(?:auth|social|youtube|app-update)-store|auth\.service|youtube-auth\.service|provider-youtube-upload|users\.service|use-auth\.hook)/.test(p);
+});
+const deletion = new Set(roots);
+let changed=true;
+while(changed){changed=false;for(const [file,deps] of edges){if(!seen.has(file)&&!deletion.has(file)&&deps.some(dep=>deletion.has(dep))){deletion.add(file);changed=true;}}}
+console.log("PRIVACY_VENDOR_DELETE="+JSON.stringify([...deletion].map(f=>path.relative(cwd,f).replaceAll("\\","/")).sort()));

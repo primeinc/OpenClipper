@@ -31,14 +31,8 @@
     "models:manifest": "python models_automation\\models_manager.py manifest",
     "models:prepare": "python models_automation\\models_manager.py prepare",
     "models:verify": "python models_automation\\models_manager.py verify",
-    "models:promote": "python models_automation\\models_manager.py promote",
-    "models:rollback": "python models_automation\\models_manager.py rollback",
     "models:status": "python models_automation\\models_manager.py status",
-    "release:prepare": "python release_automation\\release_manager.py prepare",
-    "release:verify-build": "python release_automation\\release_manager.py verify-build",
-    "release:desktop": "npm run tauri:build",
-    "release:msix": "node scripts/release-msix.mjs",
-    "release:clean-install": "powershell -ExecutionPolicy Bypass -File release_automation\\clean-install.ps1"
+    "release:desktop": "npm run tauri:build"
   },
   "dependencies": {
     "@chakra-ui/react": "^3.24.2",

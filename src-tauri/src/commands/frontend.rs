@@ -9,6 +9,9 @@ pub(crate) fn local_diagnostics_enabled() -> bool {
 }
 
 #[tauri::command]
+pub fn get_local_diagnostics_enabled() -> bool { local_diagnostics_enabled() }
+
+#[tauri::command]
 pub fn set_local_diagnostics_enabled(enabled: bool) {
     LOCAL_DIAGNOSTICS.store(enabled, Ordering::Relaxed);
 }

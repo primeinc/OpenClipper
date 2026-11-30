@@ -19,7 +19,19 @@ pub fn get_model_downloads_allowed() -> bool {
 }
 
 #[tauri::command]
-pub fn set_model_downloads_allowed(allowed: bool) {
+pub async fn set_model_downloads_allowed(app: AppHandle, allowed: bool) -> Result<(), String> {
+    if allowed {
+        let accepted = tauri::async_runtime::spawn_blocking(move || {
+            app.dialog().message("Allow explicit public model downloads for this session? The model CDN receives your IP address and requested model filename. No project media is uploaded. You can disable downloads in Settings.")
+                .title("Model download privacy").kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancel).blocking_show()
+        }).await.map_err(|_| "Privacy confirmation failed".to_string())?;
+        if !accepted { return Err("Model download permission cancelled".into()); }
+    }
+    change_model_download_permission(allowed);
+    Ok(())
+}
+fn change_model_download_permission(allowed: bool) {
     let _ = MODEL_DOWNLOAD_EPOCH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
         Some(if old % 2 == u64::from(allowed) { old + 2 } else { old + 1 })
     });
@@ -213,15 +225,15 @@ mod tests {
     use super::*;
     #[test]
     fn model_download_opt_in_and_revocation() {
-        set_model_downloads_allowed(false);
+        change_model_download_permission(false);
         assert!(begin_model_download().is_err());
-        set_model_downloads_allowed(true);
+        change_model_download_permission(true);
         let permit = begin_model_download().unwrap();
         assert!(require_model_downloads(permit).is_ok());
-        set_model_downloads_allowed(false);
-        set_model_downloads_allowed(true);
+        change_model_download_permission(false);
+        change_model_download_permission(true);
         assert!(require_model_downloads(permit).is_err());
-        set_model_downloads_allowed(false);
+        change_model_download_permission(false);
     }
     #[test]
     fn defaults_and_provider_scope() {

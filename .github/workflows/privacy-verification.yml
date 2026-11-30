@@ -23,6 +23,7 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci --strict-allow-scripts
+      - run: node scripts/privacy-module-graph.mjs
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build:tauri

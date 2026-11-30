@@ -4,6 +4,7 @@ macro_rules! invoke_handler {
         tauri::generate_handler![
             crate::commands::frontend::frontend_ready,
             crate::commands::frontend::frontend_startup_log,
+            crate::commands::frontend::get_local_diagnostics_enabled,
             crate::commands::frontend::set_local_diagnostics_enabled,
             crate::privacy::get_project_privacy,
             crate::privacy::set_project_privacy,

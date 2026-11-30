@@ -172,4 +172,4 @@ jobs:
           path: ${{ env.PREVIEW_OUTPUT }}
           if-no-files-found: error
           retention-days: 7
-# Build and run the packaged privacy boundary smoke on the exact branch revision.
+# Build and run the packaged privacy boundary smoke, including a proxy positive control.

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer, createConnection } from "node:net";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -38,6 +38,18 @@ const proxy = createServer(socket => {
 });
 await new Promise((ok, fail) => { proxy.once("error", fail); proxy.listen(0, "127.0.0.1", ok); });
 const proxyUrl = "http://127.0.0.1:" + proxy.address().port;
+// Positive control: the recording proxy must observe a connection before we
+// rely on its absence as evidence. No external host is contacted.
+await new Promise((resolve, reject) => {
+  const socket = createConnection(proxy.address().port, "127.0.0.1");
+  socket.setTimeout(5000, () => socket.destroy(new Error("Proxy control timed out")));
+  socket.on("error", reject);
+  socket.once("connect", () => socket.write("CONNECT proxy-control.invalid:443 HTTP/1.1\r\nHost: proxy-control.invalid:443\r\n\r\n"));
+  socket.on("data", () => {});
+  socket.once("end", resolve);
+});
+assert.deepEqual(attempts.splice(0), ["CONNECT proxy-control.invalid:443 HTTP/1.1"]);
+console.log("PASS recording proxy positive control");
 const app = spawn(join(dir, "open-clipper.exe"), [], {
   cwd: dir,
   windowsHide: false,
@@ -123,6 +135,7 @@ try {
   console.log("PASS no Studio or MCP HTTP listener");
   assert.equal(await invoke("is_app_updater_enabled"), false);
   assert.equal(await invoke("get_model_downloads_allowed"), false);
+  assert.equal(await invoke("get_local_diagnostics_enabled"), false);
   const db = await invoke("local_database_info");
   assert.match(db.path, /com\.openclipper\.privacy[\\/]clipper\.sqlite3$/i);
   const id = randomUUID(), id2 = randomUUID();

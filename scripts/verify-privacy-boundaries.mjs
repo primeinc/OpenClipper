@@ -19,6 +19,6 @@ const assets=fs.readdirSync("dist/assets").filter(f=>/\.(?:js|css)$/.test(f));
 assert.ok(assets.length>0,"Production bundle missing");
 for(const file of assets){
   const body=fs.readFileSync(path.join("dist/assets",file),"utf8");
-  assert.ok(!/studio\.grepcut\.com|api\.grepcut\.com|ingest\.sentry\.io|google-analytics\.com\/g/.test(body),"Unexpected vendor endpoint in "+file);
+  assert.ok(!/studio\.grepcut\.com|api\.grepcut\.com|ingest\.sentry\.io|google-analytics\.com/i.test(body),"Unexpected vendor endpoint in "+file);
 }
 console.log("PASS production renderer CSP, private identity, no wildcard asset protocol/updater/Sentry or vendor transfer endpoint in bundled assets");
