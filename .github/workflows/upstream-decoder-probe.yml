@@ -1,0 +1,43 @@
+name: Reproduce upstream decoder faults
+on:
+  push:
+    branches: [repair/export-upstream-probe]
+concurrency:
+  group: upstream-probe-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  decoder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+      - name: Resolve exact published packages without changing the fork's lock
+        run: |
+          npm view mediabunny@1.66.2 version dist gitHead dependencies workspaces --json
+          npm view @mediabunny/mp3-encoder@1.66.2 version dist gitHead peerDependencies --json
+          mkdir -p "$RUNNER_TEMP/media-probe-old" "$RUNNER_TEMP/media-probe-new"
+          npm install --prefix "$RUNNER_TEMP/media-probe-old" --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.50.8
+          npm install --prefix "$RUNNER_TEMP/media-probe-new" --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.2 @mediabunny/mp3-encoder@1.66.2
+          node -e 'const p=require(process.env.RUNNER_TEMP+"/media-probe-new/package-lock.json"); console.log("LOCK_RECEIPT "+JSON.stringify(Object.fromEntries(Object.entries(p.packages).filter(([k])=>k.includes("mediabunny")))))'
+      - name: Exercise actual installed decoder wrapper using upstream omission sequence
+        run: |
+          for version in old new; do
+            cp scripts/probe-decoder-timestamps.mjs "$RUNNER_TEMP/media-probe-$version/"
+            node "$RUNNER_TEMP/media-probe-$version/probe-decoder-timestamps.mjs" "$version"
+          done
+      - name: Inspect the exact distributed JavaScript for the repair seam
+        run: |
+          for version in old new; do
+            echo "DISTRIBUTION $version"
+            grep -n -A18 -B5 'sampleHandler(sample)' "$RUNNER_TEMP/media-probe-$version/node_modules/mediabunny/dist/modules/src/media-sink.js"
+            grep -n -A8 -B3 'inputTimestamps = ' "$RUNNER_TEMP/media-probe-$version/node_modules/mediabunny/dist/modules/src/media-sink.js"
+            grep -n -A10 -B3 'insertSorted(this.inputTimestamps' "$RUNNER_TEMP/media-probe-$version/node_modules/mediabunny/dist/modules/src/media-sink.js"
+            grep -n -A12 -B4 'await Promise.all(this.mergeAlphaPromises)' "$RUNNER_TEMP/media-probe-$version/node_modules/mediabunny/dist/modules/src/media-sink.js"
+          done
