@@ -19,6 +19,7 @@ const CASES = {
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
+  "native-pan-playback": { pan: true, fullPreview: true, frameCount: 120, width: 1920, height: 720, formatIds: ["vertical-short"] },
   "native-pan-no-ctts": { pan: true, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-trim": { pan: true, rangeOffset: 1, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-trim-no-ctts": { pan: true, rangeOffset: 1, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
@@ -39,7 +40,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -62,8 +63,8 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     makePanVideo(pristine, frameCount, sar, rangeOffset ? 30 : 60);
     if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30 - rangeOffset;
-    start = rangeOffset ? .105 : .705;
-    end = duration - (rangeOffset ? .105 : .705);
+    start = fullPreview ? 0 : rangeOffset ? .105 : .705;
+    end = fullPreview ? duration : duration - (rangeOffset ? .105 : .705);
   } else if (fixture) {
     assert.ok(process.env[fixture], "Missing pinned upstream fixture: " + fixture);
     await copyFile(process.env[fixture], source);
@@ -173,7 +174,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     }
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI", mode);
-    if (pan && process.env.CLIPPER_CHECK_PREVIEW === "1") {
+    if (pan && !fullPreview && process.env.CLIPPER_CHECK_PREVIEW === "1") {
       // Real compositor screenshot of the application canvas: no CORS bypass.
       const previewFrames = [], observations = [], frameIds = rangeOffset ? [35,44,53,62,80] : [23,34,45,56,66];
       const selector = '[aria-label="TikTok / YouTube Shorts"] canvas';
@@ -223,6 +224,78 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
           const overlay=c?.parentElement.querySelector('button[aria-label="Play"],button[aria-label="Pause"]');
           if(overlay) overlay.style.removeProperty("visibility");
         })()`);
+      }
+    }
+    if (process.env.CLIPPER_CHECK_PLAYBACK === "1" && (fullPreview || vision)) {
+      const selector='[aria-label="TikTok / YouTube Shorts"] canvas';
+      const limit=vision?8.5:2.7;
+      await poll("Actual playback preview ready",()=>evaluate(`(() => {
+        const c=document.querySelector(${JSON.stringify(selector)});
+        const v=[...document.querySelectorAll("video")].find(x=>x.readyState>=2&&x.videoWidth>0);
+        return !!(c&&v);
+      })()`),30000);
+      // Compositor screenshots can temporarily resize the viewport and trigger the
+      // application's intentional offscreen pause. Observe completed primary
+      // canvas draws during real playback instead; take pixel screenshots only paused.
+      const result=await evaluate(`(async()=>{
+        const c=document.querySelector(${JSON.stringify(selector)});
+        const v=[...document.querySelectorAll("video")].find(x=>x.readyState>=2&&x.videoWidth>0);
+        c.scrollIntoView({block:"center"}); v.pause();
+        if(Math.abs(v.currentTime-.15)>.001) await new Promise((ok,fail)=>{
+          const timer=setTimeout(()=>fail(Error("Playback start seek timeout")),3000);
+          v.addEventListener("seeked",()=>{clearTimeout(timer);ok();},{once:true}); v.currentTime=.15;
+        });
+        await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+        const off=OffscreenCanvasRenderingContext2D.prototype, display=CanvasRenderingContext2D.prototype;
+        const offDraw=off.drawImage, displayDraw=display.drawImage, pending=new WeakMap();
+        const samples=[],events=[];
+        const record=e=>events.push({type:e.type,time:v.currentTime,paused:v.paused,rect:c.getBoundingClientRect().toJSON()});
+        const types=["play","pause","seeking","seeked","ended","waiting","stalled"];
+        for(const type of types)v.addEventListener(type,record);
+        off.drawImage=function(...args){
+          const result=Reflect.apply(offDraw,this,args);
+          if(args[0]===v&&args.length===9)pending.set(this.canvas,{time:v.currentTime,crop:args.slice(1,5),destination:args.slice(5)});
+          return result;
+        };
+        display.drawImage=function(...args){
+          const result=Reflect.apply(displayDraw,this,args);
+          if(this.canvas===c&&!v.paused&&pending.has(args[0]))samples.push(pending.get(args[0]));
+          return result;
+        };
+        let unexpectedPause=false;
+        try{
+          const play=c.parentElement.querySelector('button[aria-label="Play"]');
+          if(!play)throw Error("Actual preview play control missing");
+          play.click();
+          const deadline=performance.now()+20000;
+          while(v.currentTime<${limit}&&performance.now()<deadline){
+            await new Promise(ok=>setTimeout(ok,50));
+            if(v.paused&&events.some(e=>e.type==="play")){unexpectedPause=true;break;}
+          }
+          return {time:v.currentTime,paused:v.paused,unexpectedPause,samples,events};
+        }finally{
+          off.drawImage=offDraw;display.drawImage=displayDraw;
+          for(const type of types)v.removeEventListener(type,record);
+          v.pause();
+        }
+      })()`);
+      console.log("PLAYBACK_TRACE",JSON.stringify({mode,...result}));
+      assert.ok(!result.unexpectedPause&&result.time>=limit,"Live preview stopped before selected end");
+      assert.ok(result.samples.length>=30,"Insufficient actual primary-canvas playback draws");
+      assert.ok(result.samples.every((x,i)=>i===0||x.time>=result.samples[i-1].time),"Playback draw timestamps reversed");
+      const observations=result.samples.map(x=>{
+        const [sx,sy,sw,sh]=x.crop;
+        const target=vision?249+730*Math.min(x.time/9,1):centerAt(Math.floor(x.time*30));
+        const center=(target-sx)/sw;
+        return {time:x.time,center,crop:x.crop};
+      });
+      const errors=observations.map(x=>Math.abs(x.center-.5)).sort((a,b)=>a-b);
+      assert.ok(errors[Math.floor(errors.length*.95)]<=(vision?.25:.06),"Playing camera lost subject");
+      assert.ok(Math.abs(observations.at(-1).crop[0]-observations[0].crop[0])>(vision?400:350),"Primary preview crop did not move");
+      console.log("PLAYBACK_ORACLE",JSON.stringify({mode,draws:observations.length,first:observations[0],last:observations.at(-1),p95Error:errors[Math.floor(errors.length*.95)]}));
+      if(process.env.CLIPPER_DESKTOP_PROOF_DIR){
+        await mkdir(process.env.CLIPPER_DESKTOP_PROOF_DIR,{recursive:true});
+        await writeFile(join(process.env.CLIPPER_DESKTOP_PROOF_DIR,mode+"-playback.json"),JSON.stringify({mode,...result,observations}));
       }
     }
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);

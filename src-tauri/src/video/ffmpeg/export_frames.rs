@@ -633,4 +633,55 @@ mod tests {
             eprintln!("Lossless missing-CTTS trim: {start}..{end}, {} original pictures with independent preview PTS",seen.len());
         }
     }
+
+    #[test]
+    #[ignore = "requires generated missing-composition-timing media and FFmpeg"]
+    fn native_export_trim_recovered_clock_preserves_audio() {
+        let fixture = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing numbered source fixture"));
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-composition-av-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("damaged-with-audio.mp4");
+        let generated = Command::new("ffmpeg").args(["-v","error","-i"]).arg(&fixture)
+            .args(["-f","lavfi","-i","sine=frequency=997:sample_rate=48000:duration=6","-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-t","6"]).arg(&source).output().unwrap();
+        assert!(generated.status.success(),"{}",String::from_utf8_lossy(&generated.stderr));
+        let audio_packets=|path:&Path, range:Option<(f64,f64)>| {
+            let mut input=ffmpeg::format::input(path).unwrap();
+            let mut result=Vec::new();
+            for (stream,packet) in input.packets() {
+                if stream.parameters().medium()!=Type::Audio { continue; }
+                let pts=packet.pts().unwrap() as f64*f64::from(stream.time_base());
+                let t=if let Some((start,end))=range { if pts<start||pts>=end { continue; } pts-start } else { pts };
+                result.push((t,packet.data().unwrap().to_vec()));
+            }
+            result
+        };
+        let mut original = ffmpeg::format::input(&source).unwrap();
+        let stream=original.streams().best(Type::Video).unwrap();
+        let stream_index=stream.index();
+        let codec=stream.parameters().id();
+        let decoder=ffmpeg::codec::context::Context::from_parameters(stream.parameters()).unwrap().decoder().video().unwrap();
+        let clock=PictureClock::prepare(&mut original,&source,stream_index,codec,decoder.has_b_frames(),&AtomicBool::new(false)).unwrap();
+        assert!(clock.requires_full_decode(),"audio fixture must still lack valid video composition timestamps");
+        for (start,end,first,stop) in [(0.0,6.0,0u32,180u32),(2.0,4.0,60,120),(2.0,3.695,60,111)] {
+            let trimmed=dir.0.join(format!("trimmed-{start}-{end}.mp4"));
+            super::super::frames::extract_clipper_segment_to_path_blocking(source.to_string_lossy().into_owned(),start,end,&trimmed).unwrap();
+            let mut pictures=Vec::new();
+            decode_export_frames(&trimmed,0,1,0.0,end-start,&AtomicBool::new(false),|bytes|{
+                let id=identity(&bytes);
+                assert!((timestamp(&bytes)-(id as f64/30.0-start)).abs()<1e-6);
+                pictures.push(id); Ok(())
+            }).unwrap();
+            assert_eq!(pictures,(first..stop).collect::<Vec<_>>());
+            let expected=audio_packets(&source,Some((start,end)));
+            let actual=audio_packets(&trimmed,None);
+            assert!(!expected.is_empty());
+            assert_eq!(actual.len(),expected.len(),"audio packet count for {start}..{end}");
+            for ((a,p),(b,q)) in actual.iter().zip(expected.iter()) {
+                assert!((a-b).abs()<=0.001,"audio PTS shifted: {a} != {b}");
+                assert_eq!(p,q,"audio payload altered");
+            }
+            eprintln!("Recovered composition A/V: {start}..{end}, {} pictures and {} byte-exact rebased audio packets",pictures.len(),actual.len());
+        }
+    }
 }
