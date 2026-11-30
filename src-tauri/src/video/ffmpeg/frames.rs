@@ -491,10 +491,16 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
         .seek(target, ..target)
         .map_err(|e| format!("Seek error: {e}"))?;
     let mut video_mux_started = false;
+    let mut stream_finished = vec![false; stream_map.len()];
+    let mut remaining_streams = stream_map.iter().filter(|stream| stream.is_some()).count();
     for (input_stream, mut packet) in input.packets() {
-        let Some(output_index) = stream_map[input_stream.index()] else {
+        let input_index = input_stream.index();
+        let Some(output_index) = stream_map[input_index] else {
             continue;
         };
+        if stream_finished[input_index] {
+            continue;
+        }
         let medium = input_stream.parameters().medium();
         let is_video = medium == Type::Video;
         let is_audio = medium == Type::Audio;
@@ -505,8 +511,27 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
         if timestamp < start_ts {
             continue;
         }
-        if timestamp > end_ts {
-            if is_video {
+        // Packets are delivered in decode order. A future reference frame may
+        // have PTS after the cut even though the B-frames that depend on it
+        // still present before the cut. Preserve those dependencies in the
+        // range file; the renderer applies the exact presentation-time window.
+        // Like FFmpeg stream copy, stop video at the decode-time boundary,
+        // not the first out-of-range PTS. If DTS is unavailable, only a later
+        // keyframe is a safe conservative boundary.
+        let reached_end = if is_video {
+            match packet.dts() {
+                Some(dts) => dts >= end_ts,
+                None => packet.is_key() && packet.pts().is_some_and(|pts| pts >= end_ts),
+            }
+        } else {
+            packet.pts().or_else(|| packet.dts()).is_some_and(|ts| ts >= end_ts)
+        };
+        if reached_end {
+            stream_finished[input_index] = true;
+            remaining_streams -= 1;
+            // Do not truncate audio (or another mapped stream) just because
+            // the first video stream has reached its decode boundary.
+            if remaining_streams == 0 {
                 break;
             }
             continue;
