@@ -59,7 +59,7 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
   React.useEffect(() => {
     let live = true;
     setNative({});
-    for (const provider of ["mcp", "youtube"]) {
+    for (const provider of ["mcp", "youtube", "youtube-publish", "x-publish"]) {
       void invoke<{ enabled: boolean; remind: boolean }>("get_project_privacy", { projectId, provider }).then(permission => {
         if (live) setNative(prev => ({ ...prev, [provider]: permission }));
       }).catch(error => { if (live) setNotice(String(error)); });
@@ -79,7 +79,7 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
   return (
     <Box borderWidth="1px" borderRadius="md" p={3} mb={4}>
       <details>
-        <summary>Project privacy · {enabled.length || native.youtube?.enabled || native.mcp?.enabled ? "Optional access enabled" : "Cloud and MCP access off"}</summary>
+        <summary>Project privacy · {enabled.length || Object.values(native).some(p => p.enabled) ? "Optional access enabled" : "Cloud and MCP access off"}</summary>
         <VStack align="stretch" gap={3} mt={3}>
           <Text fontSize="sm" color={theme.text.muted}>Cloud services are off for every new project, even when a key is saved. Enable only the recipients you trust. Revoking a provider cancels active requests; already delivered data cannot be recalled.</Text>
           {CLOUD_PROVIDERS.map(provider => {
@@ -114,6 +114,15 @@ export function ProjectPrivacySettings({ projectId }: { projectId: string }) {
             <Text fontSize="sm">Contacts YouTube and Google video servers with the requested video ID, your IP address and ordinary request metadata.</Text>
             <label><input type="checkbox" checked={native.youtube?.enabled === true && native.youtube.remind === false} disabled={nativeBusy || !native.youtube?.enabled} onChange={e => void changeNative("youtube", true, !e.target.checked)} /> Don't remind me before each YouTube import in this project</label>
           </Box>
+          {(["youtube-publish", "x-publish"] as const).map(provider => {
+            const label = provider === "youtube-publish" ? "YouTube publishing" : "X publishing";
+            const grant = native[provider];
+            return <Box key={provider} borderWidth="1px" borderRadius="md" p={3}>
+              <label><input type="checkbox" checked={grant?.enabled ?? false} disabled={nativeBusy || !grant} onChange={e => void changeNative(provider, e.target.checked, true)} /> Allow {label} for this project</label>
+              <Text fontSize="sm">Sends only the selected rendered export and approved metadata directly to the provider. No GrepCut account or intermediary.</Text>
+              <label><input type="checkbox" checked={grant?.enabled === true && !grant.remind} disabled={nativeBusy || !grant?.enabled} onChange={e => void changeNative(provider, true, !e.target.checked)} /> Don't show the privacy reminder for each {label} operation</label>
+            </Box>;
+          })}
           <Box borderWidth="1px" borderRadius="md" p={3}>
             <label><input type="checkbox" checked={native.mcp?.enabled ?? false} disabled={nativeBusy || !native.mcp} onChange={e => void changeNative("mcp", e.target.checked, true)} /> Allow local MCP clients to access this project</label>
             <Text fontSize="sm">External clients can read transcripts, export metadata, and modify AI clips and metadata. A client may send data elsewhere. Stdio and the optional authenticated loopback HTTP transport share this grant. HTTP is off at launch.</Text>

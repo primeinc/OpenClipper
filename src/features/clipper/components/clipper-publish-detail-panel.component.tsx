@@ -11,6 +11,7 @@ import { useClipperUi } from "../shared/use-clipper-ui.hook";
 import { ClipperPlatformIcon } from "./clipper-platform-icon.component";
 import { ClipperExportMetadataPanel } from "./clipper-export-metadata-panel.component";
 import { ClipperExportRevealButton } from "./clipper-export-reveal-button.component";
+import { ClipperDirectPublish } from "./clipper-direct-publish.component";
 import { ClipperPublishDetailStatus } from "./clipper-publish-detail-status.component";
 import { getBadgePlatformsForFormat, getClipperFormatDef } from "../shared/formats.util";
 
@@ -172,6 +173,8 @@ export function ClipperPublishDetailPanel({
         onMetadataSaved={handleMetadataSaved}
         readOnly={metadataReadOnly}
       />
+
+      <ClipperDirectPublish key={item.id} item={item} unavailable={mediaLoading || result.isMissing} />
 
       <VStack
         align="stretch"
