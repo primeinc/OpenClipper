@@ -12,6 +12,7 @@ use tauri_plugin_log::{Target, TargetKind};
 pub fn run() {
     let builder = tauri::Builder::default().plugin(
         tauri_plugin_log::Builder::new()
+            .filter(|_| crate::commands::frontend::local_diagnostics_enabled())
             .targets([Target::new(TargetKind::Stderr)])
             .build(),
     );

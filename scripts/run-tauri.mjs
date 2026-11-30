@@ -156,11 +156,9 @@ const childEnv = {
     mergedEnv.VCPKG_DEFAULT_TRIPLET || "x64-windows-static",
 };
 
-// Upload only for packaged releases; local preview builds keep their own artifacts.
-if (mode === "build" && !skipsBundle && childEnv.SENTRY_AUTH_TOKEN?.trim()
-  && childEnv.OPEN_CLIPPER_SENTRY_UPLOAD !== "0") {
-  childEnv.OPEN_CLIPPER_SENTRY_UPLOAD = "1";
-}
+// Privacy builds never upload source maps or runtime diagnostics.
+delete childEnv.SENTRY_AUTH_TOKEN;
+delete childEnv.OPEN_CLIPPER_SENTRY_UPLOAD;
 
 for (const key of Object.keys(childEnv)) {
   if (key.startsWith("VITE_")) {

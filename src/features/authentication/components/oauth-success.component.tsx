@@ -5,7 +5,6 @@ import { appToast } from "../../../shared/utils/toast.service";
 import { isTauri } from "../../../shared/utils/platform.util";
 import { OAuthProcessingLayout } from "./oauth-processing-layout.component";
 import { exchangeDesktopTicketIfNeeded } from "./oauth-callback-utils.util";
-import { trackEvent } from "../../../lib/analytics.util";
 import { consumeAuthReturnPath } from "../../../shared/auth/auth-return-path.util";
 
 export function OAuthSuccess() {
@@ -39,7 +38,6 @@ export function OAuthSuccess() {
         await checkAuthStatus();
       }
 
-      trackEvent("login");
 
       appToast.success(
         "Logged in successfully",

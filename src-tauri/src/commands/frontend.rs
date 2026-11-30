@@ -1,5 +1,17 @@
 use crate::video::jobs::registry::NativeJobRegistry;
 use tauri::State;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static LOCAL_DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn local_diagnostics_enabled() -> bool {
+    LOCAL_DIAGNOSTICS.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn set_local_diagnostics_enabled(enabled: bool) {
+    LOCAL_DIAGNOSTICS.store(enabled, Ordering::Relaxed);
+}
 
 #[tauri::command]
 pub fn frontend_ready(
@@ -18,6 +30,7 @@ pub fn frontend_startup_log(
     message: String,
     details: Option<String>,
 ) -> Result<(), String> {
+    if !local_diagnostics_enabled() { return Ok(()); }
     let target = "frontend";
     match level.as_str() {
         "error" => {

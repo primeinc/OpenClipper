@@ -1,3 +1,4 @@
+import { LocalDiagnosticsSection } from "./settings/local-diagnostics-section.component";
 import { Text, VStack } from "@chakra-ui/react";
 import { useTheme } from "../../../theme";
 import { SecondaryMainTitle } from "../../../shared/fonts/secondary-main-title.font";
@@ -20,10 +21,11 @@ export function ClipperHomeSettingsView() {
           Settings
         </SecondaryMainTitle>
         <Text color={theme.text.muted} fontSize="md" lineHeight="1.6" maxW="36em">
-          Choose a local or cloud speech-to-text provider for captions. Cloud providers use your own API keys stored locally in SQLite.
+          Local processing is the default. Cloud access requires explicit authorization in each project, independently of credentials.
         </Text>
       </VStack>
 
+      <LocalDiagnosticsSection />
       <AppUpdateCard />
       <TranscriptionSection variant="flat" />
       <FillMetadataAgentPromptSection />

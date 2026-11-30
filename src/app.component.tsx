@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, type ReactNode } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -6,7 +6,7 @@ import {
   Navigate,
 } from "react-router-dom";
 import { Box, ChakraProvider, createSystem, defaultConfig, Text } from "@chakra-ui/react";
-import * as Sentry from "@sentry/react";
+import { recordLocalDiagnostic } from "./shared/utils/local-diagnostics.util";
 import { AuthInitializer } from "./features/authentication/components/auth-initalizer.component";
 import { PublicRoute } from "./features/authentication/components/public-route.component";
 import { ThemeProvider, useTheme } from "./theme";
@@ -205,7 +205,7 @@ function AppContent() {
   );
 }
 
-function SentryErrorFallback({
+function LocalErrorFallback({
   error,
   resetError,
 }: {
@@ -237,7 +237,7 @@ function SentryErrorFallback({
           Application Error
         </Text>
         <Text color={theme.text.muted} mb={4}>
-          Something went wrong. The error has been reported. You can try again or restart the app.
+          Something went wrong. No error was sent to a remote service. You can try again or restart the app.
         </Text>
         <Box
           mb={4}
@@ -265,11 +265,22 @@ function SentryErrorFallback({
   );
 }
 
+class LocalErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean; error: unknown }> {
+  state = { failed: false, error: null as unknown };
+  static getDerivedStateFromError(error: unknown) { return { failed: true, error }; }
+  componentDidCatch() { recordLocalDiagnostic("react-boundary"); }
+  render() {
+    return this.state.failed
+      ? <LocalErrorFallback error={this.state.error} resetError={() => this.setState({ failed: false, error: null })} />
+      : this.props.children;
+  }
+}
+
 function App() {
   return (
     <ThemeProvider defaultMode="dark">
       <ChakraProvider value={system}>
-        <Sentry.ErrorBoundary fallback={SentryErrorFallback} showDialog={false}>
+        <LocalErrorBoundary>
           <FrontendReadySignal />
           <AppUpdateInitializer>
             <Toaster />
@@ -277,7 +288,7 @@ function App() {
               <AppContent />
             </Router>
           </AppUpdateInitializer>
-        </Sentry.ErrorBoundary>
+        </LocalErrorBoundary>
       </ChakraProvider>
     </ThemeProvider>
   );

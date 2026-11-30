@@ -4,6 +4,7 @@ macro_rules! invoke_handler {
         tauri::generate_handler![
             crate::commands::frontend::frontend_ready,
             crate::commands::frontend::frontend_startup_log,
+            crate::commands::frontend::set_local_diagnostics_enabled,
             crate::commands::app_updates::get_app_name,
             crate::commands::app_updates::get_app_version,
             crate::commands::app_updates::is_app_updater_enabled,
