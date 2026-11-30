@@ -1,93 +1,26 @@
+import { invoke } from "@tauri-apps/api/core";
 import { assertCloudOperation, type CloudOperationPermit } from "./project-cloud-privacy.service";
 
 export type CloudTranscriptionProvider = "groq" | "openrouter";
-
-// Credentials are deliberately never persisted by the privacy edition.
-const keys = new Map<CloudTranscriptionProvider, StoredTranscriptionApiKey>();
-
-interface StoredTranscriptionApiKey {
-  apiKey: string;
-  updatedAt: string;
-}
-
 export interface TranscriptionApiKeyPublicView {
   provider: CloudTranscriptionProvider;
   isKeyConfigured: boolean;
   keyPreview: string | null;
 }
 
-const PROVIDER_MODELS_URL: Record<CloudTranscriptionProvider, string> = {
-  groq: "https://api.groq.com/openai/v1/models",
-  openrouter: "https://openrouter.ai/api/v1/models",
-};
-
-function keyPreview(apiKey: string): string {
-  const trimmed = apiKey.trim();
-  if (trimmed.length <= 4) return "••••";
-  return `••••${trimmed.slice(-4)}`;
-}
-
-function toPublicView(
-  provider: CloudTranscriptionProvider,
-  stored: StoredTranscriptionApiKey | null,
-): TranscriptionApiKeyPublicView {
-  const apiKey = stored?.apiKey?.trim() ?? "";
-  return {
-    provider,
-    isKeyConfigured: apiKey.length > 0,
-    keyPreview: apiKey ? keyPreview(apiKey) : null,
-  };
-}
-
+// Native session memory only; no persistent storage or plaintext getter.
 export const transcriptionApiKeysService = {
-  async getPublic(
-    provider: CloudTranscriptionProvider,
-  ): Promise<TranscriptionApiKeyPublicView> {
-    const stored = keys.get(provider) ?? null;
-    return toPublicView(provider, stored);
+  getPublic(provider: CloudTranscriptionProvider) {
+    return invoke<TranscriptionApiKeyPublicView>("get_cloud_key", { provider });
   },
-
-  async get(provider: CloudTranscriptionProvider): Promise<string | null> {
-    const stored = keys.get(provider) ?? null;
-    const apiKey = stored?.apiKey?.trim();
-    return apiKey || null;
+  set(provider: CloudTranscriptionProvider, apiKey: string) {
+    return invoke<TranscriptionApiKeyPublicView>("set_cloud_key", { provider, apiKey });
   },
-
-  async set(
-    provider: CloudTranscriptionProvider,
-    apiKey: string,
-  ): Promise<TranscriptionApiKeyPublicView> {
-    const trimmed = apiKey.trim();
-    if (!trimmed) {
-      throw new Error("API key cannot be empty.");
-    }
-    const payload: StoredTranscriptionApiKey = {
-      apiKey: trimmed,
-      updatedAt: new Date().toISOString(),
-    };
-    keys.set(provider, payload);
-    return toPublicView(provider, payload);
+  clear(provider: CloudTranscriptionProvider) {
+    return invoke<void>("clear_cloud_key", { provider });
   },
-
-  async clear(provider: CloudTranscriptionProvider): Promise<void> {
-    keys.delete(provider);
-  },
-
-  async validate(
-    permit: CloudOperationPermit,
-    provider: CloudTranscriptionProvider,
-    apiKey: string,
-  ): Promise<boolean> {
-    const trimmed = apiKey.trim();
-    if (!trimmed) return false;
+  async validate(permit: CloudOperationPermit, provider: CloudTranscriptionProvider): Promise<boolean> {
     assertCloudOperation(permit, provider, "credential-test");
-    const response = await fetch(PROVIDER_MODELS_URL[provider], {
-      signal: permit.signal,
-      redirect: "error",
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      headers: { Authorization: `Bearer ${trimmed}` },
-    });
-    return response.ok;
+    return invoke<boolean>("cloud_validate_key", { token: permit.token });
   },
 };

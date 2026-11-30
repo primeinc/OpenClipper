@@ -1,4 +1,4 @@
-import { confirm } from "@tauri-apps/plugin-dialog";
+import { invoke } from "@tauri-apps/api/core";
 import type { CloudTranscriptionProvider } from "./transcription-api-keys.service";
 import type { ClipperTranscriptionEngine } from "../features/clipper/settings/settings.util";
 
@@ -8,137 +8,92 @@ export const CLOUD_DESTINATIONS: Record<CloudTranscriptionProvider, string> = {
   openrouter: "openrouter.ai",
 };
 type Purpose = "transcription" | "credential-test";
-type Grant = { enabled: boolean; remind: boolean; revision: string };
+export type ProjectPermission = { enabled: boolean; remind: boolean; revision: string };
 export type CloudOperationPermit = Readonly<{
   projectId: string;
   provider: CloudTranscriptionProvider;
   purpose: Purpose;
+  token: string;
   signal: AbortSignal;
 }>;
 const PREFIX = "openclipper:privacy:v1:";
-const active = new Map<CloudOperationPermit, { controller: AbortController; revision: string }>();
-const blocked = new Set<string>();
-const DEFAULT: Grant = { enabled: false, remind: true, revision: "" };
+const active = new Map<CloudOperationPermit, { controller: AbortController; cleanup: () => void }>();
+
 function projectKey(projectId: string): string {
   if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId)) throw new Error("Invalid project ID");
   return PREFIX + projectId + ":";
 }
-function key(projectId: string, provider: CloudTranscriptionProvider): string {
-  if (!CLOUD_PROVIDERS.includes(provider)) throw new Error("Unknown cloud provider");
-  return projectKey(projectId) + provider;
+export async function getCloudPermission(projectId: string, provider: CloudTranscriptionProvider): Promise<ProjectPermission> {
+  return invoke<ProjectPermission>("get_project_privacy", { projectId, provider });
 }
-function readGrant(k: string): Grant {
-  if (blocked.has(k)) return { ...DEFAULT };
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(k) ?? "null");
-    if (value && typeof value === "object" && "enabled" in value && value.enabled === true &&
-        "remind" in value && typeof value.remind === "boolean" &&
-        "revision" in value && typeof value.revision === "string" && value.revision) {
-      return { enabled: true, remind: value.remind, revision: value.revision };
-    }
-  } catch { /* Missing, malformed or inaccessible storage grants nothing. */ }
-  return { ...DEFAULT };
-}
-export function getCloudPermission(projectId: string, provider: CloudTranscriptionProvider): Grant {
-  return readGrant(key(projectId, provider));
-}
-function invalidate(k: string): void {
-  for (const [permit, entry] of active) {
-    if (key(permit.projectId, permit.provider) === k) {
-      entry.controller.abort();
-      active.delete(permit);
-    }
+function invalidate(projectId: string, provider?: CloudTranscriptionProvider): void {
+  for (const permit of active.keys()) {
+    if (permit.projectId === projectId && (!provider || permit.provider === provider)) finishCloudOperation(permit);
   }
 }
-export function setCloudPermission(
-  projectId: string, provider: CloudTranscriptionProvider, enabled: boolean,
-): void {
-  const k = key(projectId, provider);
-  invalidate(k);
-  blocked.add(k);
-  if (enabled) {
-    localStorage.setItem(k, JSON.stringify({ enabled: true, remind: true, revision: crypto.randomUUID() }));
-    blocked.delete(k);
-  } else {
-    localStorage.removeItem(k);
-    const engineKey = projectKey(projectId) + "engine";
-    if (localStorage.getItem(engineKey) === provider) localStorage.removeItem(engineKey);
-    blocked.delete(k);
+export async function setCloudPermission(projectId: string, provider: CloudTranscriptionProvider, enabled: boolean): Promise<void> {
+  invalidate(projectId, provider);
+  await invoke("set_project_privacy", { projectId, provider, enabled, remind: true });
+  if (!enabled) {
+    const key = projectKey(projectId) + "engine";
+    if (localStorage.getItem(key) === provider) localStorage.removeItem(key);
   }
 }
-export function setCloudReminder(projectId: string, provider: CloudTranscriptionProvider, remind: boolean): void {
-  const k = key(projectId, provider);
-  if (!readGrant(k).enabled) throw new Error("Enable this provider for the project first.");
-  invalidate(k);
-  blocked.add(k);
-  localStorage.setItem(k, JSON.stringify({ enabled: true, remind, revision: crypto.randomUUID() }));
-  blocked.delete(k);
+export async function setCloudReminder(projectId: string, provider: CloudTranscriptionProvider, remind: boolean): Promise<void> {
+  if (!(await getCloudPermission(projectId, provider)).enabled) throw new Error("Enable this provider for the project first.");
+  invalidate(projectId, provider);
+  await invoke("set_project_privacy", { projectId, provider, enabled: true, remind });
 }
-export function getProjectTranscriptionEngine(
+export async function getProjectTranscriptionEngine(
   projectId: string, localPreference: ClipperTranscriptionEngine = "parakeet",
-): ClipperTranscriptionEngine {
+): Promise<ClipperTranscriptionEngine> {
   const fallback = localPreference === "whisper" ? "whisper" : "parakeet";
   try {
     const selected = localStorage.getItem(projectKey(projectId) + "engine");
     if (selected === "parakeet" || selected === "whisper") return selected;
-    if ((selected === "groq" || selected === "openrouter") && getCloudPermission(projectId, selected).enabled) return selected;
-  } catch { /* Safe local fallback. */ }
+    if ((selected === "groq" || selected === "openrouter") && (await getCloudPermission(projectId, selected)).enabled) return selected;
+  } catch { /* No native authorization: stay local. */ }
   return fallback;
 }
-export function setProjectTranscriptionEngine(projectId: string, engine: ClipperTranscriptionEngine): void {
-  if ((engine === "groq" || engine === "openrouter") && !getCloudPermission(projectId, engine).enabled) {
+export async function setProjectTranscriptionEngine(projectId: string, engine: ClipperTranscriptionEngine): Promise<void> {
+  if ((engine === "groq" || engine === "openrouter") && !(await getCloudPermission(projectId, engine)).enabled) {
     throw new Error("Enable this provider for the project first.");
   }
   localStorage.setItem(projectKey(projectId) + "engine", engine);
 }
 export function clearProjectCloudPermissions(projectId: string): void {
-  for (const provider of CLOUD_PROVIDERS) setCloudPermission(projectId, provider, false);
+  // Native project deletion revokes all grants and active requests.
+  invalidate(projectId);
+  for (const provider of CLOUD_PROVIDERS) localStorage.removeItem(projectKey(projectId) + provider);
   localStorage.removeItem(projectKey(projectId) + "engine");
 }
 export async function authorizeCloudOperation(
   projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal,
 ): Promise<CloudOperationPermit> {
   signal?.throwIfAborted();
-  const grant = getCloudPermission(projectId, provider);
-  if (!grant.enabled) throw new Error("Cloud access is disabled for this project and provider. Open Project privacy to enable it.");
-  if (grant.remind) {
-    const payload = purpose === "transcription"
-      ? "The selected project audio, model choice and API key"
-      : "Your API key (no project media)";
-    const approved = await confirm(
-      `${payload} will be sent to ${CLOUD_DESTINATIONS[provider]} for ${purpose === "transcription" ? "transcription" : "credential validation"}. The provider may retain data and charge for usage under its own terms. Continue?`,
-      { title: "Confirm cloud access", kind: "warning" },
-    );
-    if (!approved) throw new DOMException("Cloud access cancelled", "AbortError");
+  // The native side loads the grant, displays the reminder, rechecks it and
+  // creates the permit. Renderer storage and saved credentials grant nothing.
+  const token = await invoke<string>("begin_cloud_operation", { projectId, provider, purpose });
+  if (signal?.aborted) {
+    await invoke("finish_cloud_operation", { token });
+    signal.throwIfAborted();
   }
-  signal?.throwIfAborted();
-  const current = getCloudPermission(projectId, provider);
-  if (!current.enabled || current.revision !== grant.revision) throw new Error("Cloud permission changed. Start the operation again.");
   const controller = new AbortController();
-  const permit = Object.freeze({
-    projectId, provider, purpose,
-    signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
-  });
-  active.set(permit, { controller, revision: grant.revision });
+  const permit = Object.freeze({ projectId, provider, purpose, token, signal: controller.signal });
+  const abort = () => finishCloudOperation(permit);
+  signal?.addEventListener("abort", abort, { once: true });
+  active.set(permit, { controller, cleanup: () => signal?.removeEventListener("abort", abort) });
   return permit;
 }
 export function assertCloudOperation(permit: CloudOperationPermit, provider: CloudTranscriptionProvider, purpose: Purpose): void {
-  const entry = active.get(permit);
-  if (!entry || permit.provider !== provider || permit.purpose !== purpose) throw new Error("Cloud operation is not authorized.");
+  if (!active.has(permit) || permit.provider !== provider || permit.purpose !== purpose) throw new Error("Cloud operation is not authorized.");
   permit.signal.throwIfAborted();
-  const grant = getCloudPermission(permit.projectId, provider);
-  if (!grant.enabled || grant.revision !== entry.revision) {
-    finishCloudOperation(permit);
-    throw new Error("Cloud permission changed. Start the operation again.");
-  }
 }
 export function finishCloudOperation(permit: CloudOperationPermit): void {
-  active.get(permit)?.controller.abort();
+  const entry = active.get(permit);
+  if (!entry) return;
   active.delete(permit);
-}
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (event) => {
-    if (event.key?.startsWith(PREFIX)) invalidate(event.key);
-    else if (event.key === null) for (const permit of Array.from(active.keys())) finishCloudOperation(permit);
-  });
+  entry.cleanup();
+  entry.controller.abort();
+  void invoke("finish_cloud_operation", { token: permit.token }).catch(() => {});
 }
