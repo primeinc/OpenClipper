@@ -182,7 +182,7 @@ try {
   assert.ok(pageReady, "Built smoke entry failed to load: " + runtimeExceptions.join("\n") + "\n" + browserErrors);
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
     console.log("SMOKE", "loading export modules");
-    const { renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig, CLIPPER_FORMAT_DEFS,
+    const { runRenderClipJob, renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig, CLIPPER_FORMAT_DEFS,
       Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
       globalThis.__clipperSmoke;
     const bytes = Uint8Array.from(atob(${JSON.stringify(encoded)}), c => c.charCodeAt(0));
@@ -278,6 +278,67 @@ try {
         frameOrders.push(await renderIdentity(preference, preference, portrait, "upstream-avc"));
       }
     }
+    console.log("SMOKE", "real decoder callback fault and export retry");
+    // Negative-control injection: swap two actual decoded frames, retaining
+    // their native picture data and PTS. No fabricated decoder samples.
+    const NativeDecoder = globalThis.VideoDecoder;
+    let injected = false;
+    const decoderPreferences = [];
+    const reportedErrors = [];
+    const retryStages = [];
+    class FaultDecoder extends NativeDecoder {
+      constructor(init) {
+        let count = 0;
+        let held = null;
+        let preference;
+        super({ ...init, output: frame => {
+          count++;
+          if (!injected && preference !== "prefer-software" && count === 33) {
+            held = frame;
+            return;
+          }
+          if (held) {
+            const previous = held;
+            held = null;
+            injected = true;
+            init.output(frame);
+            init.output(previous);
+          } else {
+            init.output(frame);
+          }
+        }});
+        this.setPreference = config => { preference = config.hardwareAcceleration; decoderPreferences.push(preference || "no-preference"); };
+        this.releaseHeld = () => { held?.close(); held = null; };
+      }
+      configure(config) { this.setPreference(config); return super.configure(config); }
+      close() { this.releaseHeld(); return super.close(); }
+    }
+    globalThis.VideoDecoder = FaultDecoder;
+    let retry;
+    try {
+      const retryFile = new File([Uint8Array.from(atob(${JSON.stringify(longEncoded)}), c => c.charCodeAt(0))],
+        "retry-frame-identity.mp4", { type: "video/mp4" });
+      const retrySettings = structuredClone(settings);
+      retrySettings.partsOverlay.enabled = false;
+      retrySettings.formats.decodeAcceleration = "no-preference";
+      retrySettings.formats.encodeAcceleration = "no-preference";
+      const clip = { index: 0, startSec: .705, endSec: 5.295, durationSec: 4.59,
+        segments: [{ startSec: .705, endSec: 5.295 }], words: [], captionGroups: [], segmentTranscripts: [] };
+      retry = await runRenderClipJob({ rangeTrimmedFile: retryFile, clips: [clip] },
+        { ...context, settings: retrySettings, smartCropAnalysis: null, skipAutoReframing: true },
+        { projectId: "frame-order-retry", clipIndex: 0, enabledFormatIds: ["youtube"],
+          filenameStem: "retry", filenameTemplate: "{name}-{clip}-{platform}" },
+        { stage: (_, message) => retryStages.push(message), stageProgress: () => {}, renderProgress: () => {} },
+        { signal: new AbortController().signal, reportFailure: e => reportedErrors.push({ name: e.name, message: e.message }) });
+    } finally {
+      globalThis.VideoDecoder = NativeDecoder;
+    }
+    if (!injected || retry.error || retry.results.length !== 1 || !retry.results[0].blob) {
+      throw new Error("Real decoder fault recovery failed: " + JSON.stringify({ injected,
+        error: retry.error?.message, reportedErrors, retryStages, decoderPreferences }));
+    }
+    const retryProof = { injected, decoderPreferences, reportedErrors, retryStages,
+      bytes: Array.from(new Uint8Array(await retry.results[0].blob.arrayBuffer())) };
     console.log("SMOKE", "memory export and audio checks");
     const diagnostics = [];
     const result = await renderClipperFormat(file, format, context, {
@@ -324,7 +385,7 @@ try {
       try { await audioSource.add(audioSample); } finally { audioSample.close(); }
       audioSource.close();
       await audioOutput.finalize();
-      return { frameOrders, cancelled, width: video.codedWidth, height: video.codedHeight, sampleRate: audio.sampleRate,
+      return { frameOrders, retryProof, cancelled, width: video.codedWidth, height: video.codedHeight, sampleRate: audio.sampleRate,
         channels: audio.numberOfChannels, duration: await input.computeDuration(), bytes: result.blob.size,
         framesEncoded, largestAudioInput, largestAudioTimestampGap,
         sampleSizes: [...new Set(diagnostics.filter(d => d.sample).map(d => d.sample.width + 'x' + d.sample.height))] };
@@ -369,6 +430,15 @@ try {
     assert.equal(order.codecPreferences?.requestedEncode, order.encode);
     if (order.encode === "prefer-software") assert.equal(order.codecPreferences?.selectedEncode, "prefer-software");
   }
+  assert.equal(value.retryProof.injected, true);
+  assert.ok(value.retryProof.reportedErrors.some(error => error.name === "FrameTimelineError"), JSON.stringify(value.retryProof.reportedErrors));
+  assert.ok(value.retryProof.retryStages.some(message => message.includes("software decoding")));
+  assert.ok(value.retryProof.decoderPreferences.includes("prefer-software"));
+  const retryPath = join(temporary, "retry-export.mp4");
+  await writeFile(retryPath, Buffer.from(value.retryProof.bytes));
+  delete value.retryProof.bytes;
+  const retryIds = Array.from({ length: 138 }, (_, i) => i + 21);
+  assertFrameTimeline(readFrameTimeline(retryPath, 8), retryIds, retryIds.map(i => Math.max(0, i / 30 - .705)), "recovered export after actual decoder callback inversion");
   assert.equal(value.cancelled, true, "Render did not cancel cleanly");
   assert.equal(value.framesEncoded, 48_000 * 5 + 1025, "Audio samples were lost while splitting");
   assert.equal(value.largestAudioInput, 1024, "AAC encoder received an oversized PCM block");
