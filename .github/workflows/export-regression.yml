@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation, repair/native-ctts-regression, repair/native-track-identity]
+    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation, repair/native-ctts-regression, repair/native-track-identity, repair/native-real-world-decoder]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -148,6 +148,10 @@ jobs:
           test "$(git hash-object "$vp9")" = b33c365315bc9b2cf77ae169627858ce5fb6c289
           echo "CLIPPER_UPSTREAM_REORDER_FIXTURE=$avc" >> "$GITHUB_ENV"
           echo "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> "$GITHUB_ENV"
+          hw="$RUNNER_TEMP/h264-hardware-decode-regression.bin"
+          curl -fsSL 'https://raw.githubusercontent.com/lewisl9029/webcodecs-hw-decode-repro/f308fca939566adc66c7288316b23eda46e2a351/public/fixtures/019f6c88-surface-1.bin' -o "$hw"
+          test "$(git hash-object "$hw")" = a64a61defda891513f5fe5760fab76fc6d6aea6f
+          echo "CLIPPER_UPSTREAM_H264_HW_FIXTURE=$hw" >> "$GITHUB_ENV"
       - name: Generate missing composition timing negative control
         shell: bash
         run: |

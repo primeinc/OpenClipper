@@ -546,4 +546,57 @@ mod tests {
         eprintln!("180 VFR pictures, 180 second-track VFR pictures, attached artwork excluded, mismatched inventory rejected");
     }
 
+    // Actual compressed stream from the upstream browser decoder reproduction:
+    // lewisl9029/webcodecs-hw-decode-repro @ f308fca939566adc66c7288316b23eda46e2a351.
+    // The reporter observed bad luma on 35/240 frames in Windows Edge 150 with
+    // hardware decoding despite all 240 callbacks succeeding. Do not reencode
+    // the source before this test, since the bitstream structure triggers it.
+    #[test]
+    #[ignore = "requires pinned upstream hardware-decode regression and FFmpeg"]
+    fn native_export_matches_real_h264_hardware_bug_fixture() {
+        use std::io::Read;
+        use std::process::Stdio;
+        let source = std::path::PathBuf::from(std::env::var("CLIPPER_UPSTREAM_H264_HW_FIXTURE").expect("Missing hardware bug fixture"));
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-h264-hw-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        let remuxed = dir.0.join("source.mp4");
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts", "-r", "30", "-f", "h264", "-i"])
+            .arg(&source).args(["-map", "0:v:0", "-c:v", "copy"])
+            .arg(&remuxed).status().unwrap();
+        assert!(status.success());
+        let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt,width,height", "-of", "default=nw=1"])
+            .arg(&source).output().unwrap();
+        assert!(probe.status.success());
+        let info = String::from_utf8(probe.stdout).unwrap();
+        assert!(info.contains("width=2780") && info.contains("height=1668"), "{info}");
+        let pixel_format = info.lines().find_map(|line| line.strip_prefix("pix_fmt=")).unwrap();
+        assert!(matches!(pixel_format, "yuv420p" | "yuvj420p"), "{info}");
+        let mut oracle = Command::new("ffmpeg").args(["-v", "error", "-f", "h264", "-i"])
+            .arg(&source)
+            .args(["-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-pix_fmt", pixel_format, "-f", "rawvideo", "pipe:1"])
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let mut reference = oracle.stdout.take().unwrap();
+        let mut seen = 0;
+        let mut compared_bytes = 0u64;
+        decode_export_frames(&remuxed, 0, 1, 0.0, 8.0, &AtomicBool::new(false), |bytes| {
+            assert_eq!(word(&bytes, 1), seen);
+            assert_eq!(word(&bytes, 2), 2780);
+            assert_eq!(word(&bytes, 3), 1668);
+            assert_eq!(word(&bytes, 6), 1);
+            assert!((timestamp(&bytes) - seen as f64 / 30.0).abs() <= 0.000001);
+            let mut expected = vec![0; bytes.len() - HEADER_BYTES];
+            reference.read_exact(&mut expected).unwrap();
+            assert_eq!(&bytes[HEADER_BYTES..], expected.as_slice(), "Actual H264 hardware-bug fixture differs at picture {seen}");
+            compared_bytes += expected.len() as u64;
+            seen += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, 240);
+        let mut extra = [0u8; 1];
+        assert_eq!(reference.read(&mut extra).unwrap(), 0);
+        assert!(oracle.wait().unwrap().success());
+        eprintln!("Pinned real H264 hardware-decoder bug: {seen} pictures and {compared_bytes} pixel bytes match native software oracle; no re-encoding");
+    }
+
 }
