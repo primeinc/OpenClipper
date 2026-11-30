@@ -92,11 +92,25 @@ try {
     method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...body }),
     signal: AbortSignal.timeout(10000),
   });
+  const mcpResult = async (response, id) => {
+    const body = await response.text();
+    if ((response.headers.get("content-type") || "").includes("text/event-stream")) {
+      for (const event of body.split(/\r?\n\r?\n/)) {
+        const data = event.split(/\r?\n/).filter(line => line.startsWith("data:"))
+          .map(line => line.slice(5).trimStart()).join("\n");
+        if (!data) continue;
+        const message = JSON.parse(data);
+        if (message.id === id) return message;
+      }
+      throw new Error("MCP SSE response contained no matching JSON-RPC result");
+    }
+    return JSON.parse(body);
+  };
   const initialized = await mcpPost({ id: 1, method: "initialize", params: {
     protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "packaged-smoke", version: "1.0" },
   } });
   assert(initialized.ok, "MCP initialize status " + initialized.status);
-  const init = await initialized.json();
+  const init = await mcpResult(initialized, 1);
   assert(init.result?.serverInfo?.name, "MCP initialize returned no server info");
   const session = initialized.headers.get("mcp-session-id");
   if (session) headers["Mcp-Session-Id"] = session;
@@ -105,7 +119,7 @@ try {
   assert(notified.ok, "MCP initialized notification status " + notified.status);
   const listed = await mcpPost({ id: 2, method: "tools/list", params: {} });
   assert(listed.ok, "MCP tools/list status " + listed.status);
-  const tools = (await listed.json()).result?.tools;
+  const tools = (await mcpResult(listed, 2)).result?.tools;
   assert(tools?.some(tool => tool.name === "list_exports"), "MCP list_exports tool missing");
   assert(tools?.some(tool => tool.name === "list_projects"), "MCP list_projects tool missing");
   console.log("PASS packaged MCP initialize and tools/list (" + tools.length + " tools)");
