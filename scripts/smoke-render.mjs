@@ -20,6 +20,26 @@ try {
     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000", "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "96000", "-ac", String(sourceChannels), source], { windowsHide: true });
   assert.equal(fixture.status, 0, fixture.stderr?.toString());
   const encoded = (await readFile(source)).toString("base64");
+  // Large luminance bands encode the presentation index, independently of timestamps.
+  const width = 320, height = 180, count = 36;
+  const raw = Buffer.alloc(width * height * count * 3);
+  for (let n = 0; n < count; n++) {
+    for (let x = 0; x < width; x++) {
+      const value = n & (1 << Math.floor(x * 6 / width)) ? 235 : 16;
+      for (let y = 0; y < height; y++) {
+        const offset = ((n * height + y) * width + x) * 3;
+        raw.fill(value, offset, offset + 3);
+      }
+    }
+  }
+  const identityFile = join(temporary, "frame-identity.mp4");
+  const identityFixture = spawnSync("ffmpeg", [
+    "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+    "-s", "320x180", "-r", "30", "-i", "pipe:0", "-an", "-c:v", "libx264",
+    "-pix_fmt", "yuv420p", "-bf", "3", "-g", "36", "-sc_threshold", "0", identityFile,
+  ], { input: raw, windowsHide: true });
+  assert.equal(identityFixture.status, 0, identityFixture.stderr?.toString());
+  const identityEncoded = (await readFile(identityFile)).toString("base64");
   server = await createServer({ configFile: resolve("vite.config.ts"), logLevel: "error", server: { port: 0, strictPort: false, host: "127.0.0.1" } });
   server.middlewares.use("/__smoke", async (_req, res, next) => {
     try {
@@ -69,7 +89,7 @@ try {
     const { renderClipperFormat } = await import('/src/features/clipper/engine/render/format.util.ts');
     const { DEFAULT_CLIPPER_SETTINGS } = await import('/src/features/clipper/settings/settings.util.ts');
     const { exportAudioConfig } = await import('/src/features/clipper/lib/media/video-frame-effect-audio.util.ts');
-    const { Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
+    const { Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output, VideoSampleSink } =
       await import('/node_modules/.vite/deps/mediabunny.js');
     const bytes = Uint8Array.from(atob(${JSON.stringify(encoded)}), c => c.charCodeAt(0));
     const file = new File([bytes], 'source.mp4', { type: 'video/mp4' });
@@ -87,6 +107,45 @@ try {
       } },
     };
     const format = { id: 'youtube', platform: 'youtube', aspectId: '16-9', mode: 'crop' };
+    const identityBytes = Uint8Array.from(atob(${JSON.stringify(identityEncoded)}), c => c.charCodeAt(0));
+    const identitySource = new File([identityBytes], 'frame-identity.mp4', { type: 'video/mp4' });
+    const frameOrders = [];
+    for (const preference of ['no-preference', 'prefer-software']) {
+      const identitySettings = structuredClone(settings);
+      identitySettings.formats.decodeAcceleration = preference;
+      identitySettings.formats.encodeAcceleration = preference;
+      identitySettings.partsOverlay.enabled = false;
+      const identityDiagnostics = [];
+      const identityResult = await renderClipperFormat(identitySource, format, {
+        ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: true,
+      }, {
+        clipWindow: { segments: [{ startSec: 0.105, endSec: 0.495 }, { startSec: 0.705, endSec: 1.095 }] },
+        onDiagnostics: d => identityDiagnostics.push(d),
+      });
+      const identityInput = new Input({ source: new BlobSource(identityResult.blob), formats: ALL_FORMATS });
+      const ids = [];
+      const timestamps = [];
+      try {
+        const track = await identityInput.getPrimaryVideoTrack();
+        const canvas = new OffscreenCanvas(320, 180);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        for await (const sample of new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' }).samples()) {
+          try {
+            const frame = sample.toVideoFrame();
+            try { ctx.drawImage(frame, 0, 0, 320, 180); } finally { frame.close(); }
+            let id = 0;
+            for (let band = 0; band < 6; band++) {
+              const x = Math.floor((band + 0.5) * 320 / 6);
+              if (ctx.getImageData(x, 90, 1, 1).data[0] > 128) id |= 1 << band;
+            }
+            ids.push(id);
+            timestamps.push(sample.timestamp);
+          } finally { sample.close(); }
+        }
+      } finally { identityInput.dispose(); }
+      frameOrders.push({ preference, ids, timestamps,
+        codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences });
+    }
     const diagnostics = [];
     const result = await renderClipperFormat(file, format, context, {
       clipWindow: { segments: [{ startSec: 0.1, endSec: 0.5 }, { startSec: 0.7, endSec: 1.1 }] },
@@ -132,7 +191,7 @@ try {
       try { await audioSource.add(audioSample); } finally { audioSample.close(); }
       audioSource.close();
       await audioOutput.finalize();
-      return { cancelled, width: video.codedWidth, height: video.codedHeight, sampleRate: audio.sampleRate,
+      return { frameOrders, cancelled, width: video.codedWidth, height: video.codedHeight, sampleRate: audio.sampleRate,
         channels: audio.numberOfChannels, duration: await input.computeDuration(), bytes: result.blob.size,
         framesEncoded, largestAudioInput, largestAudioTimestampGap,
         sampleSizes: [...new Set(diagnostics.filter(d => d.sample).map(d => d.sample.width + 'x' + d.sample.height))] };
@@ -143,6 +202,14 @@ try {
   assert.deepEqual([value.width, value.height, value.sampleRate, value.channels], [1280, 720, 48_000, sourceChannels === 1 ? 1 : 2]);
   assert.ok(Math.abs(value.duration - 0.8) < 0.08, `Incorrect stitched duration: ${value.duration}`);
   assert.deepEqual(value.sampleSizes, ["1280x720"]);
+  const expectedIds = [...Array.from({ length: 12 }, (_, i) => i + 3), ...Array.from({ length: 12 }, (_, i) => i + 21)];
+  for (const order of value.frameOrders) {
+    assert.deepEqual(order.ids, expectedIds, `Wrong, missing, repeated, or reordered frame: ${order.preference}`);
+    assert.ok(order.timestamps.every((t, i) => i === 0 || t > order.timestamps[i - 1]), `Non-increasing timestamps: ${order.preference}`);
+    assert.equal(order.codecPreferences?.decode, order.preference);
+    assert.equal(order.codecPreferences?.requestedEncode, order.preference);
+    if (order.preference === "prefer-software") assert.equal(order.codecPreferences?.selectedEncode, "prefer-software");
+  }
   assert.equal(value.cancelled, true, "Render did not cancel cleanly");
   assert.equal(value.framesEncoded, 48_000 * 5 + 1025, "Audio samples were lost while splitting");
   assert.equal(value.largestAudioInput, 1024, "AAC encoder received an oversized PCM block");
