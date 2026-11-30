@@ -694,10 +694,13 @@ mod tests {
         }
         let source = dir.0.join("yuv444p.mp4");
         let rotated = dir.0.join("rotate90.mp4");
-        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-i"])
-            .arg(&source).args(["-map", "0:v:0", "-c", "copy", "-metadata:s:v:0", "rotate=90"])
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-display_rotation:v:0", "90", "-i"])
+            .arg(&source).args(["-map", "0:v:0", "-c", "copy"])
             .arg(&rotated).status().unwrap();
         assert!(status.success());
+        let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream_side_data=rotation", "-of", "default=nw=1:nk=1"]).arg(&rotated).output().unwrap();
+        assert!(probe.status.success());
+        assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), "90", "Fixture must actually contain a display matrix");
         let oracle = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-i"])
             .arg(&source).args(["-map", "0:v:0", "-an", "-vf", "format=rgba,transpose=cclock", "-pix_fmt", "rgba",
                 "-fps_mode", "passthrough", "-f", "rawvideo", "-"]).output().unwrap();
