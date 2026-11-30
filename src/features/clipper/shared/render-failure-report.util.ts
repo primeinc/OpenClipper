@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/react";
-import type { ClipperQualityPreset, ClipperResolutionCap } from "../settings/settings.util";
+import type { ClipperCodecAcceleration, ClipperQualityPreset, ClipperResolutionCap } from "../settings/settings.util";
 import { errorMessageOf, isDiskFullError } from "./disk-full-error.util";
 
 export interface RenderDiagnostics {
@@ -9,6 +9,7 @@ export interface RenderDiagnostics {
   audio?: { sourceSampleRate: number; sourceChannels: number; outputSampleRate: number; outputChannels: number; mode: "copy" | "transcode" };
   source?: { codec: string | null; width: number; height: number };
   encoder?: VideoEncoderConfig;
+  codecPreferences?: { decode: ClipperCodecAcceleration; requestedEncode: ClipperCodecAcceleration; selectedEncode: ClipperCodecAcceleration };
 }
 
 export interface RenderFailureDetails extends RenderDiagnostics {

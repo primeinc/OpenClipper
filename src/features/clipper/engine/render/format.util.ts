@@ -234,10 +234,20 @@ export async function renderClipperFormat(
       : Math.max(0.001, totalDuration);
 
     const outputSize = resolveClipperOutputSize(formatDef, render.settings.formats.resolutionCap);
+    const { decodeAcceleration, encodeAcceleration } = render.settings.formats;
     const encoderConfig = await resolveClipperEncoderConfig(
       outputSize.width, outputSize.height,
       resolveEncodeBitrate(outputSize, render.settings.formats.quality), signal,
+      encodeAcceleration,
     );
+
+    const codecPreferences = {
+      decode: decodeAcceleration,
+      requestedEncode: encodeAcceleration,
+      selectedEncode: encoderConfig.hardwareAcceleration ?? "no-preference",
+    };
+    options.onDiagnostics?.({ codecPreferences });
+    clipperLog("render: video codec preferences", codecPreferences);
 
     const output = new Output({ format, target });
     const videoSource = new VideoSampleSource({
@@ -320,7 +330,7 @@ export async function renderClipperFormat(
     };
 
     const processVideo = async (): Promise<void> => {
-      const sink = new VideoSampleSink(videoTrack);
+      const sink = new VideoSampleSink(videoTrack, { hardwareAcceleration: decodeAcceleration });
 
       if (!clipWindow) {
         for await (const sample of sink.samples()) {

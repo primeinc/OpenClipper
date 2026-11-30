@@ -1,5 +1,7 @@
 import { canEncodeVideo, type VideoEncodingConfig } from "mediabunny";
 
+import type { ClipperCodecAcceleration } from "../../settings/settings.util";
+
 // H.264 picture-size and bitrate limits, matching Mediabunny's level selection.
 const LEVELS = [
   [1620, 10_000_000, 30], [3600, 14_000_000, 31], [5120, 20_000_000, 32],
@@ -14,12 +16,17 @@ export async function resolveClipperEncoderConfig(
   height: number,
   bitrate: number,
   signal?: AbortSignal,
+  preference: ClipperCodecAcceleration = "no-preference",
 ): Promise<VideoEncodingConfig> {
   const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
   const level = LEVELS.find(([blocks, bits]) => macroblocks <= blocks && bitrate <= bits)?.[2];
   if (!level) throw new Error(`H.264 output parameters exceed supported levels (${width}×${height}).`);
-  for (const profile of ["6400", "4d00", "4200"]) {
-    for (const hardwareAcceleration of ["no-preference", "prefer-software"] as const) {
+  // Preserve the automatic fallback, but do not silently replace explicit preferences.
+  // WebCodecs itself still treats acceleration as a hint, not a physical adapter selector.
+  const preferences: readonly ClipperCodecAcceleration[] =
+    preference === "no-preference" ? ["no-preference", "prefer-software"] : [preference];
+  for (const hardwareAcceleration of preferences) {
+    for (const profile of ["6400", "4d00", "4200"]) {
       signal?.throwIfAborted();
       const config: VideoEncodingConfig = {
         codec: "avc", bitrate, latencyMode: "quality", hardwareAcceleration,
@@ -38,7 +45,7 @@ export async function resolveClipperEncoderConfig(
     }
   }
   throw new Error(
-    `This browser cannot encode H.264 at ${width}×${height} and ${bitrate} bps, including software encoding. `
+    `This browser cannot encode H.264 at ${width}×${height} and ${bitrate} bps with codec preference ${preference}. `
     + "Your project and prepared clips are preserved. Update WebView2 or choose another output setting and retry.",
   );
 }

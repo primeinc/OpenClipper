@@ -49,6 +49,8 @@ export function computeClipRenderSignature(
       settings.audio,
       settings.formats.quality,
       settings.formats.resolutionCap,
+      settings.formats.decodeAcceleration,
+      settings.formats.encodeAcceleration,
       clip.segments.map((segment) => [segment.startSec, segment.endSec]),
       clip.words.length > 0
         ? clip.words.map((word) => [word.text, word.start, word.end, word.deleted === true])

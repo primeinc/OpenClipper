@@ -1,6 +1,6 @@
 import React from "react";
 import { HStack, Text, VStack } from "@chakra-ui/react";
-import type { ClipperFormatSettings, ClipperQualityPreset, ClipperResolutionCap } from "../../settings/settings.util";
+import type { ClipperCodecAcceleration, ClipperFormatSettings, ClipperQualityPreset, ClipperResolutionCap } from "../../settings/settings.util";
 import { useClipperUi } from "../../shared/use-clipper-ui.hook";
 import { SegmentedControl, SettingSection } from "./setting-controls.component";
 
@@ -23,12 +23,40 @@ const RESOLUTION_OPTIONS: { value: ClipperResolutionCap; label: string }[] = [
   { value: "720p", label: "720p" },
 ];
 
+const ACCELERATION_OPTIONS: { value: ClipperCodecAcceleration; label: string }[] = [
+  { value: "no-preference", label: "Auto" },
+  { value: "prefer-hardware", label: "Hardware" },
+  { value: "prefer-software", label: "Software" },
+];
+
 export const ExportFormatControls: React.FC<ExportFormatControlsProps> = ({
   formats,
   onChange,
   layout = "stack",
 }) => {
   const { theme } = useClipperUi();
+
+  const codecControls = (
+    <>
+      {(["decodeAcceleration", "encodeAcceleration"] as const).map((key) => (
+        <VStack key={key} align="stretch" gap={1.5} flexShrink={0} minW="220px">
+          <Text fontSize={layout === "bar" ? "xs" : "sm"} color={theme.text.onBrandMuted}>
+            {key === "decodeAcceleration" ? "Video decode" : "Video encode"} preference
+          </Text>
+          <SegmentedControl
+            options={ACCELERATION_OPTIONS}
+            value={formats[key]}
+            onChange={(value) => onChange(key === "decodeAcceleration"
+              ? { decodeAcceleration: value }
+              : { encodeAcceleration: value })}
+          />
+          <Text fontSize="xs" color={theme.text.onBrandMuted}>
+            Runtime preference; not a physical GPU selector.
+          </Text>
+        </VStack>
+      ))}
+    </>
+  );
 
   if (layout === "bar") {
     return (
@@ -53,6 +81,7 @@ export const ExportFormatControls: React.FC<ExportFormatControlsProps> = ({
             onChange={(v) => onChange({ resolutionCap: v })}
           />
         </VStack>
+        {codecControls}
       </>
     );
   }
@@ -76,6 +105,7 @@ export const ExportFormatControls: React.FC<ExportFormatControlsProps> = ({
           onChange={(v) => onChange({ resolutionCap: v })}
         />
       </VStack>
+      {codecControls}
     </VStack>
   );
 };
@@ -87,7 +117,7 @@ interface PlatformsSectionProps {
 
 export const PlatformsSection: React.FC<PlatformsSectionProps> = ({ formats, onChange }) => {
   return (
-    <SettingSection title="Export" description="Quality and resolution options" defaultOpen>
+    <SettingSection title="Export" description="Quality, resolution and video codec preferences" defaultOpen>
       <ExportFormatControls formats={formats} onChange={onChange} layout="stack" />
     </SettingSection>
   );
