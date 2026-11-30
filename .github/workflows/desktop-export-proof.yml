@@ -18,7 +18,6 @@ jobs:
           node-version: "24"
       - name: Ensure FFmpeg is available
         id: ffmpeg
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: pwsh
         run: |
           # Pinned release and SHA-256, independent of Chocolatey availability.
