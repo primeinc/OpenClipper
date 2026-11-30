@@ -128,11 +128,10 @@ cleanupStagingArtifacts(destDir);
 
 const build = spawnSync(
   "cargo",
-  ["build", "--bin", "open-clipper-mcp", ...releaseFlag],
+  ["build", "--locked", "--bin", "open-clipper-mcp", ...releaseFlag],
   {
     cwd: tauriDir,
     stdio: "inherit",
-    shell: true,
     env: process.env,
   },
 );

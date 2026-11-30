@@ -153,7 +153,7 @@ const childEnv = {
   ...mergedEnv,
   VCPKG_ROOT: mergedEnv.VCPKG_ROOT || "C:\\ffmpeg\\vcpkg",
   VCPKG_DEFAULT_TRIPLET:
-    mergedEnv.VCPKG_DEFAULT_TRIPLET || "x64-windows-static",
+    mergedEnv.VCPKG_DEFAULT_TRIPLET || "x64-windows-static-md",
 };
 
 // Upload only for packaged releases; local preview builds keep their own artifacts.

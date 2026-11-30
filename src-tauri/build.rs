@@ -135,13 +135,14 @@ fn main() {
     verify_clipper_vision_models();
     verify_youtube_solver();
     if cfg!(target_os = "windows") {
+        println!("cargo:rustc-link-arg=/WX");
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
         stage_windows_runtime_dlls();
-        println!(
-            "cargo:rustc-link-search=native=C:\\ffmpeg\\vcpkg\\installed\\x64-windows-static\\lib"
-        );
+        println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
+        let ffmpeg = std::env::var_os("FFMPEG_DIR").expect("FFMPEG_DIR must identify the static-md FFmpeg installation");
+        println!("cargo:rustc-link-search=native={}", Path::new(&ffmpeg).join("lib").display());
         println!("cargo:rustc-link-lib=static=avcodec");
         println!("cargo:rustc-link-lib=static=avdevice");
         println!("cargo:rustc-link-lib=static=avfilter");

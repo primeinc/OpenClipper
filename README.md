@@ -106,7 +106,7 @@ Windows is the primary development target today. These tools are required only t
 - [Visual Studio 2022](https://visualstudio.microsoft.com/) or [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** and the **Windows 10 SDK**
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (required by Tauri 2 on Windows)
 - [CMake](https://cmake.org/) and [Git](https://git-scm.com/) for the sherpa DirectML build
-- Static **FFmpeg** via [vcpkg](https://vcpkg.io/) (`x64-windows-static`). The current configuration uses `C:\ffmpeg\vcpkg`. If your installation differs, adjust `VCPKG_ROOT`, `FFMPEG_DIR`, and the MSVC `linker` path in [src-tauri/.cargo/config.toml](src-tauri/.cargo/config.toml), plus the FFmpeg library search path in [src-tauri/build.rs](src-tauri/build.rs).
+- Static **FFmpeg** via [vcpkg](https://vcpkg.io/) (`x64-windows-static-md`, static libraries with the same dynamic MSVC CRT as Rust). The current configuration uses `C:\ffmpeg\vcpkg`. If your installation differs, adjust `VCPKG_ROOT`, `FFMPEG_DIR` in [src-tauri/.cargo/config.toml](src-tauri/.cargo/config.toml). Rust discovers the MSVC linker from the installed Visual Studio tools.
 - The native libraries described in [DirectML (Windows GPU)](#directml-windows-gpu). The checked-in Cargo configuration points to the local sherpa DirectML build. Vocals isolation also needs a separate ONNX Runtime DLL.
 
 ### Development
