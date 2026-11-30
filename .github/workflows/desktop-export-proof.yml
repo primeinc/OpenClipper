@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  baseline:
+  repaired:
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
@@ -38,19 +38,19 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: OpenClipper-unsigned-desktop-preview
-          run-id: 46404050400
+          run-id: 46468728183
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/desktop
       - name: Exercise real packaged SELECT / EXPORT
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/frame-proof-old
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "negative-control-future"
-        run: node scripts/smoke-desktop.mjs "$env:RUNNER_TEMP/desktop" 66c6fc5d5a9c038494b4324d83784e51c07f2811
+          CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/frame-proof-fixed
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "recover-future,fail-closed,fail-explicit-software"
+        run: node scripts/smoke-desktop.mjs "$env:RUNNER_TEMP/desktop" 891c3993da1a549ee6cc857173ecc382ad77898a
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: old-desktop-future-frame-proof
-          path: ${{ runner.temp }}/frame-proof-old
+          name: fixed-desktop-future-frame-proof
+          path: ${{ runner.temp }}/frame-proof-fixed
           if-no-files-found: error
           retention-days: 7
