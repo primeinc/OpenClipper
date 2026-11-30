@@ -84,6 +84,7 @@ jobs:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
           CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-subject-follow
           CLIPPER_LEGACY_TRACKING_CACHE: "1"
+          OPEN_CLIPPER_VISION_BACKEND: ort
           CLIPPER_PAN_BASELINE: ${{ matrix.baseline }}
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/pan-proof
           EXPECTED_REVISION: ${{ matrix.revision }}
