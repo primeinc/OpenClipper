@@ -30,7 +30,8 @@ pub struct RegisteredMediaSource {
 }
 
 fn register_canonical(path: &Path) -> Result<RegisteredMediaSource, String> {
-    let canonical = std::fs::canonicalize(path)
+    let checked = crate::infra::local_path::checked_local_file(path)?;
+    let canonical = std::fs::canonicalize(&checked)
         .map_err(|error| format!("Cannot resolve media path '{}': {}", path.display(), error))?;
 
     if !canonical.is_file() {
@@ -97,7 +98,8 @@ fn resolve_request_path(request: &Request<Vec<u8>>) -> Result<PathBuf, String> {
     }
     let path = registry().lock().map_err(|e| e.to_string())?.get(token).cloned()
         .ok_or_else(|| "Unknown media capability".to_string())?;
-    if !path.is_file() || std::fs::canonicalize(&path).map_err(|e| e.to_string())? != path {
+    let checked = crate::infra::local_path::checked_local_file(&path)?;
+    if std::fs::canonicalize(&checked).map_err(|e| e.to_string())? != path {
         return Err("Media source no longer available".into());
     }
     Ok(path)
