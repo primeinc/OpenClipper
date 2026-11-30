@@ -106,7 +106,8 @@ function vendorChunk(id: string): string | undefined {
   if (/\/node_modules\/(?:@zag-js|@floating-ui)\//.test(module)) return "ui-primitives";
   if (/\/node_modules\/(?:@chakra-ui|@ark-ui|@emotion)\//.test(module)) return "ui-system";
   if (module.includes("/node_modules/zod/")) return "validation";
-  if (/\/node_modules\/mediabunny\/dist\/modules\/src\/(?:sample|codec-data|source|target|reader|writer)\.js$/.test(module)) {
+  if (/\/node_modules\/mediabunny\/dist\/modules\/src\/codec-data\.js$/.test(module)) return "media-codecs";
+  if (/\/node_modules\/mediabunny\/dist\/modules\/src\/(?:sample|source|target|reader|writer)\.js$/.test(module)) {
     return "media-primitives";
   }
   return undefined;

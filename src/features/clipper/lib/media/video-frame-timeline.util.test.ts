@@ -6,6 +6,20 @@ import { EncodedPacket, VideoSampleSink, type VideoSample } from "mediabunny";
 // 2c15df3fa7e7080ef4862737eeab0e7d44f70ef9.
 // Real installed wrapper, simulated native outputs. A bad decoder must never
 // turn a future picture into the expected earlier picture by rewriting its PTS.
+// The patched dependency intentionally keeps this seam private in its published
+// declarations. Model only the runtime methods exercised by these tests.
+interface DecoderHarness {
+  decode(packet: EncodedPacket): void;
+  sampleHandler(sample: VideoSample): void;
+  flush(): Promise<void>;
+  close(): void;
+}
+interface SinkHarness {
+  _decoderOptions: Record<string, never>;
+  _track: object;
+  _createDecoder(onSample: (sample: VideoSample) => void, onError: (error: unknown) => never): Promise<DecoderHarness>;
+}
+
 afterEach(() => vi.unstubAllGlobals());
 async function prepare() {
   vi.stubGlobal("VideoDecoder", class extends EventTarget {
@@ -16,7 +30,7 @@ async function prepare() {
     close() {}
   });
   vi.stubGlobal("EncodedVideoChunk", class {});
-  const sink = Object.create(VideoSampleSink.prototype) as VideoSampleSink;
+  const sink = Object.create(VideoSampleSink.prototype) as SinkHarness;
   sink._decoderOptions = {};
   sink._track = {
     canDecode: async () => true,
@@ -25,7 +39,7 @@ async function prepare() {
     getFlip: async () => false,
     getDecoderConfig: async () => ({ codec: "avc1.42001e" }),
     getTimeResolution: async () => 30,
-  } as unknown as VideoSampleSink["_track"];
+  };
   const output: { picture: number; pts: number }[] = [];
   const pictures = new WeakMap<object, number>();
   const decoder = await sink._createDecoder(sample => {
