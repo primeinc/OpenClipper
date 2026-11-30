@@ -6,10 +6,14 @@ const HEADER_BYTES = 64;
 const PIXEL_FORMATS: readonly VideoSamplePixelFormat[] = [
   "I420", "I420P10", "I420P12", "I422", "I422P10", "I422P12", "I444", "I444P10", "I444P12", "RGBA",
 ];
-// FFmpeg n8.1.2 libavutil/pixfmt.h CICP values. Unknown metadata remains unspecified.
-const PRIMARIES: Partial<Record<number, VideoColorPrimaries>> = { 1: "bt709", 5: "bt470bg", 6: "smpte170m" };
-const TRANSFER: Partial<Record<number, VideoTransferCharacteristics>> = { 1: "bt709", 6: "smpte170m", 13: "iec61966-2-1" };
-const MATRIX: Partial<Record<number, VideoMatrixCoefficients>> = { 0: "rgb", 1: "bt709", 5: "bt470bg", 6: "smpte170m" };
+// FFmpeg n8.1.2 libavutil/pixfmt.h and WebCodecs WD 2026-10-07 sections
+// 9.10-9.12. Keep every CICP value accepted by Mediabunny 1.66.2
+// (misc.ts COLOR_PRIMARIES_MAP, TRANSFER_CHARACTERISTICS_MAP, MATRIX_COEFFICIENTS_MAP).
+// TS 5.8.3's DOM lib predates the HDR enum additions; the narrow assertions
+// at the API boundary below bridge its declaration lag, not the runtime values.
+const PRIMARIES = { 1: "bt709", 5: "bt470bg", 6: "smpte170m", 9: "bt2020", 12: "smpte432" } as const;
+const TRANSFER = { 1: "bt709", 6: "smpte170m", 8: "linear", 13: "iec61966-2-1", 16: "pq", 18: "hlg" } as const;
+const MATRIX = { 0: "rgb", 1: "bt709", 5: "bt470bg", 6: "smpte170m", 9: "bt2020-ncl" } as const;
 
 export function parseNativeExportFrame(buffer: ArrayBuffer, expectedSequence: number): VideoSample {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < HEADER_BYTES) throw new Error("Truncated native export frame");
@@ -30,8 +34,10 @@ export function parseNativeExportFrame(buffer: ArrayBuffer, expectedSequence: nu
   return new VideoSample(new Uint8Array(buffer, HEADER_BYTES), {
     format, codedWidth: width, codedHeight: height, displayWidth, displayHeight,
     timestamp, duration, colorSpace: {
-      primaries: PRIMARIES[word(7)], transfer: TRANSFER[word(8)],
-      matrix: MATRIX[word(9)], fullRange: word(10) === 1,
+      primaries: PRIMARIES[word(7) as keyof typeof PRIMARIES] as VideoColorPrimaries | undefined,
+      transfer: TRANSFER[word(8) as keyof typeof TRANSFER] as VideoTransferCharacteristics | undefined,
+      matrix: MATRIX[word(9) as keyof typeof MATRIX] as VideoMatrixCoefficients | undefined,
+      fullRange: word(10) === 1,
     },
   });
 }

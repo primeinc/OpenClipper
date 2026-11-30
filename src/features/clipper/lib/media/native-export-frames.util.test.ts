@@ -42,6 +42,24 @@ describe("native export picture transport", () => {
     } finally { sample.close(); }
   });
 
+  it("retains extended CICP color metadata and exact 10-bit pixels", async () => {
+    const buffer = new ArrayBuffer(64 + 24);
+    const view = new DataView(buffer);
+    [1, 0, 4, 2, 4, 2, 2, 9, 16, 9, 0, 0].forEach((word, i) => view.setUint32(4 * i, word, true));
+    view.setFloat64(56, 1 / 30, true);
+    const data = new Uint16Array(buffer, 64);
+    for (let i = 0; i < data.length; i++) data[i] = 100 + i * 67;
+    const expected = [...new Uint8Array(buffer, 64)];
+    const sample = parseNativeExportFrame(buffer, 0);
+    try {
+      expect(sample.format).toBe("I420P10");
+      expect(sample.colorSpace.toJSON()).toEqual({ primaries: "bt2020", transfer: "pq", matrix: "bt2020-ncl", fullRange: false });
+      const copied = new Uint8Array(sample.allocationSize());
+      await sample.copyTo(copied);
+      expect([...copied]).toEqual(expected);
+    } finally { sample.close(); }
+  });
+
   it("validates version, sequence, format, duration, reserved words and exact pixel length", () => {
     expect(() => parseNativeExportFrame(new ArrayBuffer(63), 0)).toThrow("Truncated");
     expect(() => parseNativeExportFrame(picture({ sequence: 2 }), 1)).toThrow("metadata or sequence");

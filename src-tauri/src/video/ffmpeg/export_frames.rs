@@ -599,4 +599,48 @@ mod tests {
         eprintln!("Pinned real H264 hardware-decoder bug: {seen} pictures and {compared_bytes} pixel bytes match native software oracle; no re-encoding");
     }
 
+    #[test]
+    #[ignore = "requires FFmpeg and libx264 on PATH"]
+    fn native_export_combines_packet_trim_and_picture_selection_across_gops() {
+        let path = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing numbered source fixture"));
+        let original = std::path::PathBuf::from(format!("{}.original.mp4", path.display()));
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-trim-render-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        let trimmed = dir.0.join("prepared.mp4");
+        // This is the same Rust packet-copy stage invoked from the app.
+        super::super::frames::extract_clipper_segment_to_path_blocking(
+            original.to_string_lossy().into_owned(), 2.0, 5.295, &trimmed,
+        ).unwrap();
+        let mut seen = Vec::new();
+        decode_export_frames(&trimmed, 0, 1, 0.705, 3.295, &AtomicBool::new(false), |bytes| {
+            let id = identity(&bytes);
+            assert!((timestamp(&bytes) - (id as f64 / 30.0 - 2.0)).abs() <= 0.000001);
+            seen.push(id);
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, (81..159).collect::<Vec<u32>>());
+        eprintln!("Native range packet-copy followed by picture selection: 78 original source pictures and rebased PTS");
+
+        // Open GOP recovery points are not necessarily independent IDRs.
+        // An exact arbitrary sub-window must include the same decoded pictures
+        // as a full decode from the beginning.
+        let open = dir.0.join("open-gop.mp4");
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&original)
+            .args(["-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "3", "-b_strategy", "0", "-g", "60", "-sc_threshold", "0", "-x264-params", "open-gop=1"])
+            .arg(&open).status().unwrap();
+        assert!(status.success());
+        for (start, end, first, stop) in [(1.995, 2.195, 59u32, 66u32), (2.005, 2.295, 60, 69), (3.995, 4.195, 119, 126), (4.005, 4.295, 120, 129)] {
+            let mut actual = Vec::new();
+            decode_export_frames(&open, 0, 1, start, end, &AtomicBool::new(false), |bytes| {
+                let id = identity(&bytes);
+                assert!((timestamp(&bytes) - id as f64 / 30.0).abs() <= 0.000001);
+                actual.push(id);
+                Ok(())
+            }).unwrap();
+            assert_eq!(actual, (first..stop).collect::<Vec<_>>(), "open GOP {start}..{end}");
+        }
+    }
+
 }
