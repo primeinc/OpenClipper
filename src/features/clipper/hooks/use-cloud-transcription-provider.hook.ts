@@ -10,6 +10,7 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
     keyPreview: null,
   });
   const [apiKeyInput, setApiKeyInput] = React.useState("");
+  const [remember, setRemember] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [success, setSuccess] = React.useState<string | null>(null);
@@ -31,7 +32,7 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
     setError(null);
     setSuccess(null);
     try {
-      const view = await transcriptionApiKeysService.set(provider, apiKeyInput);
+      const view = await transcriptionApiKeysService.set(provider, apiKeyInput, remember);
       setPublicView(view);
       setApiKeyInput("");
       setSuccess("API key saved.");
@@ -42,7 +43,7 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
     } finally {
       setSaving(false);
     }
-  }, [apiKeyInput, provider]);
+  }, [apiKeyInput, provider, remember]);
 
   const handleClear = React.useCallback(async () => {
     setError(null);
@@ -55,6 +56,8 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
   return {
     publicView,
     apiKeyInput,
+    remember,
+    setRemember,
     setApiKeyInput,
     saving,
     error,

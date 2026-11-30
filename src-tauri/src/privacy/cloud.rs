@@ -1,6 +1,6 @@
 //! The renderer cannot make remote HTTP requests. All supported cloud operations
 //! enter here using a short-lived, project/provider/purpose-bound native permit.
-use super::{get_permission, ActivePermissions, PrivacyState, ProjectPermission};
+use super::{get_permission, ActivePermissions, PrivacyState, ProjectPermission, credentials};
 use crate::storage::database::LocalDb;
 use serde::Serialize;
 use sea_orm::DatabaseConnection;
@@ -38,46 +38,61 @@ pub struct KeyStatus {
     provider: String,
     is_key_configured: bool,
     key_preview: Option<String>,
+    remembered: bool,
+    persistence_available: bool,
 }
 
-fn key_status(active: &ActivePermissions, provider: String) -> KeyStatus {
-    let key = active.keys.get(&provider);
-    KeyStatus {
-        is_key_configured: key.is_some(),
-        key_preview: key.map(|_| "Configured for this session".into()),
+fn key_status(active: &ActivePermissions, provider: String) -> Result<KeyStatus,String> {
+    let remembered=credentials::read(&provider)?.is_some();
+    let configured=active.keys.contains_key(&provider)||remembered;
+    Ok(KeyStatus {
+        is_key_configured: configured,
+        key_preview: configured.then(||if remembered{"Windows Credential Manager".into()}else{"Session memory".into()}),
+        remembered,
+        persistence_available:cfg!(windows),
         provider,
-    }
+    })
 }
-
+pub(super) fn available_key(active:&ActivePermissions,provider:&str)->Result<String,String>{
+    if let Some(key)=active.keys.get(provider){return Ok(key.clone());}
+    credentials::read(provider)?.ok_or("Enter a provider credential in Settings first".into())
+}
 #[tauri::command]
 pub async fn get_cloud_key(state: State<'_, PrivacyState>, provider: String) -> Result<KeyStatus, String> {
-    endpoints(&provider)?;
+    credentials::target(&provider)?;
     let active = state.0.lock().await;
-    Ok(key_status(&active, provider))
+    key_status(&active, provider)
 }
-
 #[tauri::command]
-pub async fn set_cloud_key(state: State<'_, PrivacyState>, provider: String, api_key: String) -> Result<KeyStatus, String> {
-    endpoints(&provider)?;
+pub async fn set_cloud_key(app:AppHandle,state: State<'_, PrivacyState>, provider: String, api_key: String,remember:Option<bool>) -> Result<KeyStatus, String> {
+    credentials::target(&provider)?;
     let value = api_key.trim();
     if value.is_empty() || value.len() > 8192 || !value.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Invalid API key".into());
     }
+    let remember=remember.unwrap_or(false);
+    if remember {
+        let message=format!("Remember the {provider} credential in Windows Credential Manager for your current Windows user on this device? Other programs running as this user may be able to access the vault. This does not enable any project's cloud access.");
+        let accepted=tauri::async_runtime::spawn_blocking(move||app.dialog().message(message)
+            .title("Remember provider credential").kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;
+        if !accepted{return Err("Credential persistence cancelled".into());}
+    }
     let mut active = state.0.lock().await;
+    // A new session-only credential replaces (and deletes) any saved copy.
+    if remember{credentials::write(&provider,value)?;}else{credentials::remove(&provider)?;}
     active.revoke_provider(&provider);
     active.keys.insert(provider.clone(), value.to_string());
-    Ok(key_status(&active, provider))
+    key_status(&active, provider)
 }
-
 #[tauri::command]
 pub async fn clear_cloud_key(state: State<'_, PrivacyState>, provider: String) -> Result<(), String> {
-    endpoints(&provider)?;
+    credentials::target(&provider)?;
     let mut active = state.0.lock().await;
     active.revoke_provider(&provider);
     active.keys.remove(&provider);
-    Ok(())
+    credentials::remove(&provider)
 }
-
 #[tauri::command]
 pub async fn begin_cloud_operation(
     app: AppHandle, db: State<'_, LocalDb>, state: State<'_, PrivacyState>,
@@ -111,7 +126,7 @@ async fn register_operation(
     if !permission.enabled || get_permission(db, &project_id, &provider).await? != permission {
         return Err("Cloud permission changed. Start again.".into());
     }
-    if !active.keys.contains_key(&provider) { return Err("Enter a session API key in Settings first".into()); }
+    let _ = available_key(active,&provider)?;
     active.cloud.retain(|_, op| {
         if op.expires <= Instant::now() { op.cancel.cancel(); false } else { !op.cancel.is_cancelled() }
     });
@@ -137,7 +152,7 @@ async fn acquire(
         get_permission(db, &op.project_id, &op.provider).await? != op.permission {
         return Err("Cloud operation is not authorized or permission changed".into());
     }
-    let key = active.keys.get(&op.provider).cloned().ok_or("Session API key unavailable")?;
+    let key = available_key(active,&op.provider)?;
     if purpose == "credential-test" {
         if op.used { return Err("Credential-test permit has already been used".into()); }
         active.cloud.get_mut(token).ok_or("Cloud operation unavailable")?.used = true;

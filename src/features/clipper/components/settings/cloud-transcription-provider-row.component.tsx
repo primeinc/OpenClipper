@@ -32,6 +32,8 @@ export function CloudTranscriptionProviderRow({
   const {
     publicView,
     apiKeyInput,
+    remember,
+    setRemember,
     setApiKeyInput,
     saving,
     error,
@@ -136,8 +138,8 @@ export function CloudTranscriptionProviderRow({
           <Text fontSize="xs" color={theme.text.muted}>
             Status:{" "}
             {publicView.isKeyConfigured
-              ? `Session key configured (${publicView.keyPreview})`
-              : "No API key for this session"}
+              ? `Key configured (${publicView.keyPreview})`
+              : "No API key configured"}
           </Text>
           <ThemedInput
             type="password"
@@ -151,6 +153,7 @@ export function CloudTranscriptionProviderRow({
             color={theme.text.primary}
             _placeholder={{ color: theme.text.muted }}
           />
+          <label><input type="checkbox" checked={remember} disabled={!publicView.persistenceAvailable} onChange={e=>setRemember(e.target.checked)} /> Remember this key in Windows Credential Manager (off by default)</label>
           <HStack gap={2} flexWrap="wrap">
             <OutlinedActionButton
               onClick={() => void handleSave()}
@@ -158,9 +161,9 @@ export function CloudTranscriptionProviderRow({
               disabled={!apiKeyInput.trim()}
               whiteSpace="nowrap"
             >
-              Use key for this session
+              {remember ? "Save in credential vault" : "Use key for this session"}
             </OutlinedActionButton>
-            <Text fontSize="xs" color={theme.text.muted}>Test a saved key from Project privacy. Keys are held in memory only, never written to disk. They do not enable cloud access.</Text>
+            <Text fontSize="xs" color={theme.text.muted}>Test a key from Project privacy. Session memory is the default; optional secure persistence uses the Windows user credential vault, never app data or renderer storage. Keys do not enable cloud access.</Text>
             {publicView.isKeyConfigured && (
               <OutlinedActionButton
                 tone="danger"

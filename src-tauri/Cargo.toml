@@ -96,6 +96,7 @@ windows-collections = "0.2"
 windows = { version = "0.61", features = [
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
+  "Win32_Security_Credentials",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
   "AI_MachineLearning",
