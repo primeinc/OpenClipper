@@ -101,8 +101,8 @@ export function removeCompositionTiming(source, destination) {
 
 /** Independent oracle for the pinned portrait AVC fixture from Mediabunny
  * issue #488. Compare decoded pictures, not packet timestamps or counts alone. */
-export function readReferenceVideo(path) {
-  const width = 180, height = 320, size = width * height;
+export function readReferenceVideo(path, width = 180, height = 320) {
+  const size = width * height;
   const raw = ffmpeg(["-i", path, "-map", "0:v:0", "-vf", `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=gray`,
     "-an", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
   assert.equal(raw.length % size, 0);

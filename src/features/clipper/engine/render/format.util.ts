@@ -34,7 +34,7 @@ import {
 } from "./frame-draw.util";
 import { resolveClipperFrameGeometry } from "./frame-geometry.util";
 import type { ClipperFrameContext } from "../types/render.types";
-import { rebaseVideoSampleForWindow } from "./windowed-video.util";
+import { rebaseVideoSampleForWindow, videoSamplesWithPresentationDuration } from "./windowed-video.util";
 import { applySeamFades, trimAudioSampleToWindow } from "../audio/windowed-samples.util";
 import { ensureCaptionFontsReady } from "../../lib/captions/caption-presets.util";
 import { ensureBrandingLogo } from "./branding-logo-cache.util";
@@ -335,11 +335,11 @@ export async function renderClipperFormat(
       const sink = new VideoSampleSink(videoTrack, { hardwareAcceleration: decodeAcceleration });
 
       if (!clipWindow) {
-        for await (const sample of sink.samples()) {
+        for await (const { sample, duration } of videoSamplesWithPresentationDuration(sink.samples(), totalDuration)) {
           const t = sample.timestamp;
           try {
             throwIfAborted(signal);
-            await encodeSample(sample, t, t, sample.duration);
+            await encodeSample(sample, t, t, duration);
           } finally {
             sample.close();
           }
@@ -353,11 +353,11 @@ export async function renderClipperFormat(
       for (const segment of clipWindow.segments) {
         const { startSec: segStart, endSec: segEnd } = segment;
 
-        for await (const sample of sink.samples(segStart, segEnd)) {
+        for await (const { sample, duration } of videoSamplesWithPresentationDuration(sink.samples(segStart, segEnd), segEnd)) {
           if (signal.aborted) { sample.close(); throwIfAborted(signal); }
 
           const t = sample.timestamp;
-          const sampleEnd = t + sample.duration;
+          const sampleEnd = t + duration;
           if (sampleEnd <= segStart) {
             sample.close();
             continue;
@@ -367,7 +367,7 @@ export async function renderClipperFormat(
             break;
           }
 
-          const rebased = rebaseVideoSampleForWindow(t, sample.duration, segStart, segEnd);
+          const rebased = rebaseVideoSampleForWindow(t, duration, segStart, segEnd);
           if (!rebased) {
             sample.close();
             continue;
