@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 export function centerAt(i) { return 640 + 8 * Math.min(i, 80); }
-export function makePanVideo(path, frameCount = 90, sar = false, gop = 60) {
+export function splitCentersAt(i) { const left=432+4*Math.min(i,60); return [left,1920-left]; }
+export function makePanVideo(path, frameCount = 90, sar = false, gop = 60, split = false) {
   const w = 480, h = 180;
   const raw = Buffer.alloc(w * h * frameCount, 16);
   for (let i = 0; i < frameCount; i++) {
-    const x = centerAt(i) / 4;
+    for (const center of split ? splitCentersAt(i) : [centerAt(i)]) {
+    const x = center / 4;
     for (let y = 75; y < 105; y++) raw.fill(235, (i*h+y)*w+x-8, (i*h+y)*w+x+8);
     // The marker carries an independently readable source picture identity.
     for (let bit=0; bit<7; bit++) if (i & (1 << bit)) {
       for (let y=15+bit*6; y<20+bit*6; y++) raw.fill(235,(i*h+y)*w+x-8,(i*h+y)*w+x+8);
+    }
     }
   }
   const p = spawnSync("ffmpeg", ["-hide_banner","-loglevel","error","-y","-f","rawvideo","-pix_fmt","gray","-s","480x180","-r","30","-i","pipe:0","-an","-vf",sar ? "scale=1600:720:flags=neighbor,setsar=6/5" : "scale=1920:720:flags=neighbor","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-b_strategy","0","-g",String(gop),"-sc_threshold","0",path], { input: raw, windowsHide:true });
@@ -40,4 +43,10 @@ export function assertPan(actual,w,h,ids,pts,label) {
   assert.deepEqual(actualIds,ids,label+": wrong source picture identity");
   assert.equal(bad,0,label+": crop failed to follow target");
   return {frames:centers.length,maxError,centers,ids:actualIds};
+}
+
+export function assertSplitPan(actual,w,h,ids,pts,label) {
+  const half=h/2, bytes=w*half;
+  const panels=[0,1].map(panel=>assertPan({frames:actual.frames.map(f=>f.subarray(panel*bytes,(panel+1)*bytes)),pts:actual.pts},w,half,ids,pts,label+" panel "+panel));
+  return {frames:ids.length,ids:panels[0].ids,panels};
 }

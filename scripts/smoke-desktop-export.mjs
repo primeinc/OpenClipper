@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
 
-import { centerAt, makePanVideo, assertPan } from "./pan-fixture.mjs";
+import { centerAt, splitCentersAt, makePanVideo, assertPan, assertSplitPan } from "./pan-fixture.mjs";
 import { makeMovingSubjectVideo, assertSubjectFollow, verifySubjectFollowOracle } from "./subject-follow-fixture.mjs";
 
 const LEGACY_ANALYZER = "autoflip-v47-stable-split-panels";
@@ -20,6 +20,7 @@ const CASES = {
   "native-subject-follow-rotation": { vision: true, rotated: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
+  "native-split-pan": { pan: true, split: true, frameCount: 90, width: 1920, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-playback": { pan: true, fullPreview: true, frameCount: 120, width: 1920, height: 720, formatIds: ["vertical-short"] },
   "native-pan-no-ctts": { pan: true, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
@@ -42,7 +43,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -72,7 +73,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     end = duration;
   } else if (pan) {
     const pristine = noCtts ? source + ".pristine.mp4" : source;
-    makePanVideo(pristine, frameCount, sar, rangeOffset ? 30 : 60);
+    makePanVideo(pristine, frameCount, sar, rangeOffset ? 30 : 60, split);
     if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30 - rangeOffset;
     start = fullPreview ? 0 : rangeOffset ? .105 : .705;
@@ -139,9 +140,10 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
           modelId: "clipper-vision-v7-yolox-s-yunet-multiscale", engine: "winml",
           clipStart: 0, clipEnd: duration, cameraSmoothing: "smooth",
           layoutTracks: pan ? Object.fromEntries([["16-9", 16/9], ["9-16", 9/16]].map(([aspectId, ratio]) => {
-            const cropWidth = height * ratio;
+            const cropWidth = height * ratio * (split ? 2 : 1);
             return [aspectId, { targetAspectRatio: ratio, samples: ids.filter(i=>i>=rangeOffset*30).map(i => ({
-              t: i / 30 - rangeOffset, mode: "single-crop", viewports: [{ x: (centerAt(i) - cropWidth/2)/width, y: 0, width: cropWidth/width, height: 1 }],
+              t: i / 30 - rangeOffset, mode: split ? "split" : "single-crop",
+              viewports: (split ? splitCentersAt(i) : [centerAt(i)]).map(center=>({ x: (center - cropWidth/2)/width, y: 0, width: cropWidth/width, height: 1 })),
             })) }];
           })) : { "16-9": { targetAspectRatio: 16 / 9, samples: [
             { t: 0, mode: "single-crop", viewports: [{ x: 0, y: 0, width: 1, height: 1 }] },
@@ -229,7 +231,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         }
         console.log("PREVIEW_SEEKS",JSON.stringify({mode,observations}));
         const times=observations.map(o=>o.t);
-        assertPan({frames:previewFrames,pts:times},180,320,frameIds,frameIds.map(i=>(i+.3)/30-rangeOffset),mode+" live-preview");
+        (split ? assertSplitPan : assertPan)({frames:previewFrames,pts:times},180,320,frameIds,frameIds.map(i=>(i+.3)/30-rangeOffset),mode+" live-preview");
       } finally {
         await evaluate(`(() => {
           const c=document.querySelector(${JSON.stringify(selector)});
@@ -361,7 +363,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         expectedIds = ids.filter(i => (i+1)/30 > start + rangeOffset && i/30 < end + rangeOffset);
         expectedPts = expectedIds.map(i => Math.max(0, i/30-start-rangeOffset));
         const [w,h] = record.formatId === "youtube" ? [320,180] : [180,320];
-        actual = assertPan(readReferenceVideo(destination,w,h),w,h,expectedIds,expectedPts,mode+" "+record.formatId);
+        actual = (split ? assertSplitPan : assertPan)(readReferenceVideo(destination,w,h),w,h,expectedIds,expectedPts,mode+" "+record.formatId);
       } else if (reference) {
         const result = readReferenceVideo(destination, mode === "native-avc-fixture" ? 180 : 320, mode === "native-avc-fixture" ? 320 : 180);
         actual = assertReferenceVideo(result, reference, mode + " " + record.formatId, minDistinguishable);
