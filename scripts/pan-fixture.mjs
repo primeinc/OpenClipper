@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 export function centerAt(i) { return 640 + 8 * Math.min(i, 80); }
-export function makePanVideo(path, frameCount = 90) {
+export function makePanVideo(path, frameCount = 90, sar = false) {
   const w = 480, h = 180;
   const raw = Buffer.alloc(w * h * frameCount, 16);
   for (let i = 0; i < frameCount; i++) {
@@ -12,7 +12,7 @@ export function makePanVideo(path, frameCount = 90) {
       for (let y=15+bit*6; y<20+bit*6; y++) raw.fill(235,(i*h+y)*w+x-8,(i*h+y)*w+x+8);
     }
   }
-  const p = spawnSync("ffmpeg", ["-hide_banner","-loglevel","error","-y","-f","rawvideo","-pix_fmt","gray","-s","480x180","-r","30","-i","pipe:0","-an","-vf","scale=1920:720:flags=neighbor","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-b_strategy","0","-g","60","-sc_threshold","0",path], { input: raw, windowsHide:true });
+  const p = spawnSync("ffmpeg", ["-hide_banner","-loglevel","error","-y","-f","rawvideo","-pix_fmt","gray","-s","480x180","-r","30","-i","pipe:0","-an","-vf",sar ? "scale=1600:720:flags=neighbor,setsar=6/5" : "scale=1920:720:flags=neighbor","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-b_strategy","0","-g","60","-sc_threshold","0",path], { input: raw, windowsHide:true });
   assert.equal(p.status,0,p.error?.message ?? p.stderr?.toString());
 }
 export function markerCenter(frame, w, h) {
