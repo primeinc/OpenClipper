@@ -362,4 +362,21 @@ mod tests {
             eprintln!("{var}: {seen} byte-exact decoded pictures and source PTS");
         }
     }
+
+    #[test]
+    #[ignore = "requires generated missing-composition-timing media"]
+    fn native_export_recovers_missing_ctts_without_picture_reordering() {
+        let path = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing no-CTTS fixture"));
+        for (start, end, first, stop) in [(0.0, 6.0, 0u32, 180u32), (0.705, 5.295, 21, 159), (2.105, 4.495, 63, 135), (5.705, 6.0, 171, 180)] {
+            let mut seen = Vec::new();
+            decode_export_frames(&path, 0, start, end, &AtomicBool::new(false), |bytes| {
+                assert_eq!(word(&bytes, 1) as usize, seen.len());
+                let id = identity(&bytes);
+                assert!((timestamp(&bytes) - id as f64 / 30.0).abs() < 0.000001, "missing CTTS: picture {id} given PTS {}", timestamp(&bytes));
+                seen.push(id);
+                Ok(())
+            }).unwrap();
+            assert_eq!(seen, (first..stop).collect::<Vec<_>>(), "missing CTTS: {start}..{end}");
+        }
+    }
 }

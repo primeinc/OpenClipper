@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation]
+    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation, repair/native-ctts-regression]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -148,6 +148,20 @@ jobs:
           test "$(git hash-object "$vp9")" = b33c365315bc9b2cf77ae169627858ce5fb6c289
           echo "CLIPPER_UPSTREAM_REORDER_FIXTURE=$avc" >> "$GITHUB_ENV"
           echo "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> "$GITHUB_ENV"
+      - name: Generate missing composition timing negative control
+        shell: bash
+        run: |
+          export CLIPPER_NATIVE_NO_CTTS_FIXTURE="$RUNNER_TEMP/native-no-ctts.mp4"
+          node --input-type=module <<'JS'
+          import { makeIdentityVideo, removeCompositionTiming, readFrameTimeline } from './scripts/frame-order-fixture.mjs';
+          import assert from 'node:assert/strict';
+          const path = process.env.CLIPPER_NATIVE_NO_CTTS_FIXTURE;
+          const ids = Array.from({ length: 180 }, (_, i) => i);
+          makeIdentityVideo(path + '.original.mp4', ids, { width: 320, height: 180, bFrames: 3 });
+          removeCompositionTiming(path + '.original.mp4', path);
+          assert.deepEqual(readFrameTimeline(path, 8).ids, ids);
+          JS
+          echo "CLIPPER_NATIVE_NO_CTTS_FIXTURE=$CLIPPER_NATIVE_NO_CTTS_FIXTURE" >> "$GITHUB_ENV"
       - name: Test production native export frame source
         shell: bash
         run: |
