@@ -167,6 +167,52 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     }
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI", mode);
+    if (pan && process.env.CLIPPER_CHECK_PREVIEW === "1") {
+      // Seek the actual hidden video and read the actual displayed canvas,
+      // without replacing the frame-context, drawing code, or crop track.
+      const observations = [];
+      for (const i of [23, 34, 45, 56, 66]) {
+        const time = (i + .3) / 30;
+        await poll("Preview video and hero canvas", () => evaluate(`(() => {
+          const c = document.querySelector('[aria-label="TikTok / YouTube Shorts"] canvas');
+          const v = [...document.querySelectorAll("video")].find(x => x.readyState >= 2 && x.videoWidth > 0);
+          if (!c || !v) return false;
+          c.scrollIntoView({block:"center"}); v.pause(); return true;
+        })()`), 30000);
+        const result = await evaluate(`(async () => {
+          const c = document.querySelector('[aria-label="TikTok / YouTube Shorts"] canvas');
+          const v = [...document.querySelectorAll("video")].find(x => x.readyState >= 2 && x.videoWidth > 0);
+          const t = ${JSON.stringify(time)};
+          if (Math.abs(v.currentTime - t) > .001) {
+            await new Promise((ok,fail) => {
+              const timeout = setTimeout(() => fail(Error("Preview seek timeout")),2500);
+              v.addEventListener("seeked",()=>{clearTimeout(timeout);ok();},{once:true}); v.currentTime=t;
+            });
+          }
+          await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+          const {width:w,height:h}=c;
+          const p=c.getContext("2d").getImageData(0,0,w,h).data;
+          let n=0,s=0;
+          for(let y=Math.floor(h*.39);y<Math.ceil(h*.61);y++)for(let x=0;x<w;x++){
+            const k=(y*w+x)*4;
+            if(p[k]>170&&p[k+1]>170&&p[k+2]>170){n++;s+=x+.5;}
+          }
+          let id=0;
+          if(n)for(let bit=0;bit<7;bit++){
+            const y=Math.floor((17.5+bit*6)*h/180),x=Math.floor(s/n);
+            if(p[(y*w+x)*4]>128) id|=1<<bit;
+          }
+          return {t:v.currentTime,w,h,n,center:n?s/n/w:null,id,videoWidth:v.videoWidth,videoHeight:v.videoHeight};
+        })()`);
+        observations.push({expected:i,...result});
+      }
+      console.log("PREVIEW_PAN_ORACLE",JSON.stringify({mode,observations}));
+      for(const o of observations){
+        assert.ok(o.n>20, "Preview lost moving marker");
+        assert.equal(o.id,o.expected,"Preview presented wrong source picture");
+        assert.ok(Math.abs(o.center-.5)<=.025,"Preview failed to follow target");
+      }
+    }
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
     if (mode !== "clean" && !process.env.CLIPPER_PAN_BASELINE) {
       // The real old negative control lives at b788a6f5. A native export must
