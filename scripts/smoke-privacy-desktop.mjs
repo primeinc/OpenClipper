@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
+import { verifyDesktopExport } from "./smoke-privacy-local-export.mjs";
 
 if (process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true") {
   throw new Error("The packaged desktop smoke runs only on an isolated Windows CI runner.");
@@ -85,7 +86,7 @@ async function poll(label, action, timeout = 60000) {
   }
   throw new Error(label + " did not become ready", { cause: last });
 }
-async function evaluate(url, expression) {
+async function evaluate(url, expression, timeout = 5000) {
   ws = new WebSocket(url);
   try {
     await new Promise((ok, fail) => {
@@ -94,7 +95,7 @@ async function evaluate(url, expression) {
       ws.addEventListener("error", () => { clearTimeout(timer); fail(new Error("CDP connect failed")); }, { once: true });
     });
     return await new Promise((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("CDP evaluation timeout")), 5000);
+      const timer = setTimeout(() => fail(new Error("CDP evaluation timeout")), timeout);
       ws.addEventListener("message", event => {
         const message = JSON.parse(event.data);
         if (message.id !== 1) return;
@@ -120,8 +121,24 @@ try {
     }
     return false;
   }, 90000);
-  const invoke = (cmd, args = {}) => evaluate(targetUrl,
-    `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+  const invoke = (cmd, args = {}, timeout = 5000) => evaluate(targetUrl,
+    `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`, timeout);
+  async function nativeDialog(cmd,args,title,choice="OK") {
+    const dialog = spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","scripts/confirm-privacy-dialog.ps1","-TargetPid",String(app.pid),"-Title",title,"-Choice",choice],{stdio:["ignore","pipe","pipe"],windowsHide:true});
+    let diagnostic="";
+    for(const stream of [dialog.stdout,dialog.stderr])stream.on("data",d=>{diagnostic+=d;});
+    const clicked=new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
+    try {
+      const [value,proof]=await Promise.all([
+        invoke(cmd,args,30000).then(value=>({ok:true,value}),error=>({ok:false,error:String(error)})),
+        clicked,
+      ]);
+      console.log(proof);
+      if(choice==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
+      assert.equal(value.ok,false,"Native Cancel did not reject the command");
+      return null;
+    } finally { if(dialog.exitCode===null)dialog.kill(); }
+  }
   const reject = async (cmd, args = {}, pattern = /disabled|not authorized|privacy/i) => {
     const result = await evaluate(targetUrl,
       `(async()=>{try{await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)});return {allowed:true}}catch(e){return {allowed:false,error:String(e)}}})()`);
@@ -201,6 +218,71 @@ try {
   const appAttempts=attempts.filter(line=>/groq|openrouter|grepcut|sentry|google-analytics|youtube|googlevideo|googleapis|api\.x\.com|privacy-smoke\.invalid/i.test(line));
   assert.deepEqual(appAttempts,[],"Unexpected application egress: "+JSON.stringify(appAttempts));
   console.log("PASS no app/provider proxy attempts with all permissions off. Other WebView/system proxy attempts:",JSON.stringify(attempts));
+  // No project data is sent in these tests. The recording proxy refuses even
+  // the deliberately authorized credential-check connection.
+  const grantArgs={projectId:id,provider:"groq",enabled:true,remind:true};
+  await nativeDialog("set_project_privacy",grantArgs,"Project privacy","Cancel");
+  assert.equal((await invoke("get_project_privacy",{projectId:id,provider:"groq"})).enabled,false);
+  const granted=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
+  assert.equal(granted.enabled,true);assert.equal(granted.remind,true,"New grants must restore reminders");
+  assert.equal((await invoke("get_project_privacy",{projectId:id2,provider:"groq"})).enabled,false);
+  assert.equal((await invoke("get_project_privacy",{projectId:id,provider:"openrouter"})).enabled,false);
+  await invoke("set_cloud_key",{provider:"groq",apiKey:"privacy-smoke-not-a-real-key",remember:false});
+  const operation={projectId:id,provider:"groq",purpose:"credential-test"};
+  await nativeDialog("begin_cloud_operation",operation,"Confirm cloud access","Cancel");
+  const revokedPermit=await nativeDialog("begin_cloud_operation",operation,"Confirm cloud access");
+  assert.equal(typeof revokedPermit,"string");
+  const suppressed=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
+  assert.equal(suppressed.remind,false);
+  await reject("cloud_validate_key",{token:revokedPermit});
+  const permit=await invoke("begin_cloud_operation",operation); // No dialog expected.
+  assert.equal(typeof permit,"string");
+  const before=attempts.length;
+  const result=await invoke("cloud_validate_key",{token:permit},15000).catch(()=>false);
+  assert.equal(result,false,"Recording deny proxy must prevent successful validation");
+  assert.ok(attempts.slice(before).some(line=>line==="CONNECT api.groq.com:443 HTTP/1.1"),"Native authorized credential check did not reach recording proxy");
+  await reject("cloud_validate_key",{token:permit},/already been used|not authorized/i);
+  await invoke("finish_cloud_operation",{token:permit});
+  const permit2=await invoke("begin_cloud_operation",operation);
+  const disabled=await invoke("set_project_privacy",{...grantArgs,enabled:false});
+  assert.equal(disabled.enabled,false);assert.equal(disabled.remind,true);
+  await reject("cloud_validate_key",{token:permit2});
+  await reject("begin_cloud_operation",operation);
+  const reenabled=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
+  assert.equal(reenabled.remind,true);
+  await invoke("set_project_privacy",{...grantArgs,enabled:false});
+  await invoke("clear_cloud_key",{provider:"groq"});
+  console.log("PASS native confirm/cancel, independent project/provider grant, reminder suppression/reset, actual authorized proxy connection, single-use and revoked permits");
+
+  await nativeDialog("set_mcp_http_enabled",{enabled:true},"Enable local HTTP MCP","Cancel");
+  assert.equal(await invoke("get_mcp_http_connection"),null);
+  const connection=await nativeDialog("set_mcp_http_enabled",{enabled:true},"Enable local HTTP MCP");
+  assert.match(connection.url,/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+  const initialize={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",capabilities:{},clientInfo:{name:"privacy-smoke",version:"1"}}};
+  const request=(headers)=>fetch(connection.url,{method:"POST",headers:{"accept":"application/json, text/event-stream","content-type":"application/json",...headers},body:JSON.stringify(initialize),signal:AbortSignal.timeout(5000)});
+  assert.equal((await request({})).status,401);
+  assert.equal((await request({Authorization:"Bearer wrong"})).status,401);
+  assert.equal((await request({Authorization:"Bearer "+connection.token,Origin:"https://example.invalid"})).status,403);
+  assert.ok((await request({Authorization:"Bearer "+connection.token})).ok);
+  const studio=await fetch(connection.url.replace("/mcp","/studio-import/health"),{headers:{Authorization:"Bearer "+connection.token},signal:AbortSignal.timeout(5000)});
+  assert.equal(studio.status,404);
+  await invoke("set_mcp_http_enabled",{enabled:false});
+  assert.equal(await invoke("get_mcp_http_connection"),null);
+  await assert.rejects(request({Authorization:"Bearer "+connection.token}));
+  console.log("PASS optional real HTTP MCP with native confirmation, bearer authorization, browser origin rejection, no Studio routes, stop revocation");
+
+  const writeCapture={projectId:id,fileName:"autoflip_input.json",contents:"{}"};
+  await reject("write_clipper_project_data_file",writeCapture);
+  await invoke("set_replay_capture_enabled",{enabled:true});
+  await invoke("write_clipper_project_data_file",writeCapture);
+  await invoke("set_replay_capture_enabled",{enabled:false});
+  await reject("write_clipper_project_data_file",writeCapture);
+  console.log("PASS independent default-off replay writes through real native IPC");
+
+  await verifyDesktopExport({evaluate:expression=>evaluate(targetUrl,expression,15000),poll,directory:profile});
+  const unexpected=attempts.filter(line=>/groq|openrouter|grepcut|sentry|google-analytics|youtube|googlevideo|googleapis|api\.x\.com|privacy-smoke\.invalid/i.test(line)&&line!=="CONNECT api.groq.com:443 HTTP/1.1");
+  assert.deepEqual(unexpected,[],"Unexpected provider/telemetry proxy attempts after restored local workflows");
+  await invoke("remove_clipper_project_data_dir",{projectId:id});
   await invoke("local_project_delete",{id,ownerId});
   await invoke("local_project_delete",{id:id2,ownerId});
 } catch (error) {
