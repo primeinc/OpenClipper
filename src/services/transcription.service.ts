@@ -19,7 +19,7 @@ import {
   createTauriNativeJobId,
   runTauriNativeJob,
 } from "../shared/utils/tauri-native-jobs.util";
-import { authorizeCloudOperation, finishCloudOperation } from "./project-cloud-privacy.service";
+import { authorizeCloudOperation, finishCloudOperation, getCloudPermission } from "./project-cloud-privacy.service";
 import { transcriptionApiKeysService } from "./transcription-api-keys.service";
 import {
   GROQ_WHISPER_MODEL,
@@ -27,7 +27,6 @@ import {
   transcribeCloudAudioChunks,
 } from "./cloud-transcription.service";
 import type { GroqWhisperModel } from "./groq-whisper-models.util";
-import { prepareCloudAudioChunks } from "./cloud-transcribe-audio.util";
 import type { ClipperTranscriptionEngine } from "../features/clipper/settings/settings.util";
 
 const NAMESPACE = "transcription";
@@ -207,50 +206,22 @@ export const transcriptionService = {
             `Configure your ${engine === "groq" ? "Groq" : "OpenRouter"} API key in Settings before transcribing.`,
           );
         }
-        const permit = await authorizeCloudOperation(projectId, engine, "transcription", options?.signal);
+        if (!(await getCloudPermission(projectId, engine)).enabled) {
+          throw new Error("Cloud provider is disabled for this project.");
+        }
+        const preparedAudioPath = await prepareAudioForCloud(audioPath, {
+          signal: options?.signal,
+          isolateVocals,
+          onProgress: options?.onProgress,
+        });
+        options?.signal?.throwIfAborted();
+        const fileName = preparedAudioPath.split(/[\\/]/).pop();
+        if (!fileName) throw new Error("Prepared project audio is unavailable.");
+        const permit = await authorizeCloudOperation(projectId, engine, "transcription", options?.signal, fileName);
         try {
-          const clipDurationSec =
-            options?.clipEndSec != null && options?.clipStartSec != null
-              ? options.clipEndSec - options.clipStartSec
-              : null;
-          const preparedAudioPath = await prepareAudioForCloud(audioPath, {
-            signal: permit.signal,
-            isolateVocals,
-            onProgress: options?.onProgress,
-          });
-          if (permit.signal.aborted) {
-            throw new DOMException("Conversion aborted", "AbortError");
-          }
-          if (clipDurationSec == null || clipDurationSec <= 0) {
-            throw new Error("Cloud transcription requires a valid clip duration.");
-          }
-          options?.onProgress?.({
-            phase: "compressing_audio",
-            chunkIndex: 0,
-            chunkCount: 0,
-            ratio: 0,
-            provider: engine,
-          });
-          const cloudChunks = await prepareCloudAudioChunks(
-            preparedAudioPath,
-            clipDurationSec,
-            {
-              signal: permit.signal,
-              onProgress: (ratio, chunkIndex, chunkCount) => {
-                options?.onProgress?.({
-                  phase: "compressing_audio",
-                  chunkIndex,
-                  chunkCount,
-                  ratio,
-                  provider: engine,
-                });
-              },
-            },
-          );
           const transcription = await transcribeCloudAudioChunks(
             permit,
             engine,
-            cloudChunks,
             mediaFileId,
             {
               signal: permit.signal,

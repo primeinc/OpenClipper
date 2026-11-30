@@ -5,13 +5,79 @@ use crate::storage::database::LocalDb;
 use serde::Serialize;
 use sea_orm::DatabaseConnection;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, State, ipc::{InvokeBody, Request}};
+use tauri::{AppHandle, State};
+use std::{fs::{File, OpenOptions}, io::{BufReader, Cursor}, path::Path, sync::{Arc, Mutex}};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio_util::sync::CancellationToken;
 use reqwest::multipart::{Form, Part};
 
 const MAX_AUDIO: usize = 25 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+const SAMPLE_RATE: u32 = 16_000;
+const CHUNK_SAMPLES: u32 = SAMPLE_RATE * 300;
+
+// Native owns the authorized file handle, sample boundaries and upload bytes.
+// The renderer cannot substitute a path or an arbitrary payload after consent.
+struct CloudAudio {
+    reader: hound::WavReader<BufReader<File>>,
+    total: u32,
+    next: u32,
+}
+
+impl CloudAudio {
+    fn open(directory: &Path, file_name: &str) -> Result<Self, String> {
+        let id = file_name.strip_prefix("transcribe-audio-").and_then(|s| s.strip_suffix(".wav"))
+            .ok_or("Expected prepared transcription audio")?;
+        let id = id.strip_suffix("-vocals").unwrap_or(id);
+        if uuid::Uuid::parse_str(id).is_err() { return Err("Invalid transcription audio name".into()); }
+        let path = crate::clipper::data::secure_child(directory, file_name, false)?;
+        let path = crate::infra::local_path::checked_local_file(&path)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ: deny writes/deletion during the permit.
+        }
+        let file = options.open(path).map_err(|_| "Project audio is unavailable")?;
+        let reader = hound::WavReader::new(BufReader::new(file)).map_err(|_| "Invalid project WAV")?;
+        let spec = reader.spec();
+        if spec.channels != 1 || spec.sample_rate != SAMPLE_RATE || spec.bits_per_sample != 16 || spec.sample_format != hound::SampleFormat::Int {
+            return Err("Expected mono 16 kHz PCM16 project audio".into());
+        }
+        let total = reader.duration();
+        if total == 0 { return Err("Project audio is empty".into()); }
+        Ok(Self {reader,total,next:0})
+    }
+    fn chunk_count(&self) -> u32 { self.total.div_ceil(CHUNK_SAMPLES) }
+    fn read_chunk(&mut self, index:u32, cancel:&CancellationToken) -> Result<(Vec<u8>, f64),String> {
+        if index != self.next || index >= self.chunk_count() { return Err("Audio chunk is not authorized or is out of order".into()); }
+        let start = index * CHUNK_SAMPLES;
+        let count = CHUNK_SAMPLES.min(self.total-start);
+        let mut output = Cursor::new(Vec::with_capacity(count as usize * 2 + 64));
+        let mut writer = hound::WavWriter::new(&mut output,self.reader.spec()).map_err(|_| "Could not prepare WAV")?;
+        let mut samples = self.reader.samples::<i16>();
+        for i in 0..count {
+            if i % 4096 == 0 && cancel.is_cancelled() { return Err("Cloud operation cancelled".into()); }
+            let sample = samples.next().ok_or("Truncated project audio")?.map_err(|_| "Invalid project audio sample")?;
+            writer.write_sample(sample).map_err(|_| "Could not prepare WAV")?;
+        }
+        writer.finalize().map_err(|_| "Could not finalize WAV")?;
+        let bytes = output.into_inner();
+        if bytes.len() > MAX_AUDIO { return Err("Cloud audio chunk exceeds size limit".into()); }
+        self.next += 1;
+        Ok((bytes, f64::from(start)/f64::from(SAMPLE_RATE)))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationGrant { token: String, chunk_count: u32 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioResponse { response: serde_json::Value, start_sec:f64 }
+
 
 #[derive(Clone)]
 pub(super) struct Operation {
@@ -22,6 +88,7 @@ pub(super) struct Operation {
     permission: ProjectPermission,
     expires: Instant,
     used: bool,
+    audio: Option<Arc<Mutex<CloudAudio>>>,
 }
 
 fn endpoints(provider: &str) -> Result<(&'static str, &'static str), String> {
@@ -108,8 +175,8 @@ pub async fn clear_cloud_key(state: State<'_, PrivacyState>, provider: String) -
 #[tauri::command]
 pub async fn begin_cloud_operation(
     app: AppHandle, db: State<'_, LocalDb>, state: State<'_, PrivacyState>,
-    project_id: String, provider: String, purpose: String,
-) -> Result<String, String> {
+    project_id: String, provider: String, purpose: String, audio_file_name: Option<String>,
+) -> Result<OperationGrant, String> {
     let (audio_url, key_url) = endpoints(&provider)?;
     let (destination, payload) = match purpose.as_str() {
         "transcription" => (audio_url, "Selected project audio, model choice, API key and request metadata"),
@@ -118,9 +185,21 @@ pub async fn begin_cloud_operation(
     };
     let permission = get_permission(&db.database, &project_id, &provider).await?;
     if !permission.enabled { return Err("Cloud provider is disabled for this project. Enable it in Project privacy.".into()); }
+    let audio = match purpose.as_str() {
+        "transcription" => {
+            let name = audio_file_name.ok_or("Select prepared audio from this project")?;
+            let dir = crate::clipper::data::clipper_project_data_dir(&app,&project_id)?;
+            Some(CloudAudio::open(&dir,&name)?)
+        }
+        "credential-test" if audio_file_name.is_none() => None,
+        _ => return Err("Invalid cloud audio selection".into()),
+    };
+    let chunk_count = audio.as_ref().map(CloudAudio::chunk_count).unwrap_or(0);
+    let audio_detail = audio.as_ref().map(|a|format!(" Duration: {:.1} seconds; {} WAV request(s).", f64::from(a.total)/f64::from(SAMPLE_RATE),chunk_count)).unwrap_or_default();
+    let routing = if provider=="openrouter" {" OpenRouter may route requests to downstream model providers."} else {""};
     // No request, including a credential test, may run without a native permit.
     if permission.remind {
-        let message = format!("{payload} will be sent to {destination}. The provider may retain data and charge for usage under its own terms. Continue?");
+        let message = format!("{payload} from project {project_id} will be sent to {destination}.{audio_detail}{routing} The provider may retain data and charge for usage under its own terms. Continue?");
         let accepted = tauri::async_runtime::spawn_blocking(move || {
             app.dialog().message(message).title("Confirm cloud access")
                 .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
@@ -128,16 +207,18 @@ pub async fn begin_cloud_operation(
         if !accepted { return Err("Cloud access cancelled".into()); }
     }
     let mut active = state.0.lock().await;
-    register_operation(&db.database, &mut active, project_id, provider, purpose, permission).await
+    let token = register_operation(&db.database, &mut active, project_id, provider, purpose, permission, audio).await?;
+    Ok(OperationGrant {token,chunk_count})
 }
 
 async fn register_operation(
     db: &DatabaseConnection, active: &mut ActivePermissions,
-    project_id: String, provider: String, purpose: String, permission: ProjectPermission,
+    project_id: String, provider: String, purpose: String, permission: ProjectPermission, audio: Option<CloudAudio>,
 ) -> Result<String, String> {
     if !permission.enabled || get_permission(db, &project_id, &provider).await? != permission {
         return Err("Cloud permission changed. Start again.".into());
     }
+    if (purpose == "transcription") != audio.is_some() { return Err("Cloud source does not match operation purpose".into()); }
     let _ = available_key(active,&provider)?;
     active.cloud.retain(|_, op| {
         if op.expires <= Instant::now() { op.cancel.cancel(); false } else { !op.cancel.is_cancelled() }
@@ -147,6 +228,7 @@ async fn register_operation(
     active.cloud.insert(token.clone(), Operation {
         project_id, provider, purpose, permission, cancel: CancellationToken::new(),
         expires: Instant::now() + Duration::from_secs(7200), used: false,
+        audio: audio.map(|a|Arc::new(Mutex::new(a))),
     });
     Ok(token)
 }
@@ -180,11 +262,6 @@ fn client() -> Result<reqwest::Client, String> {
         .build().map_err(|_| "Could not initialize cloud HTTP client".into())
 }
 
-fn header(request: &Request<'_>, name: &str) -> Result<String, String> {
-    request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned)
-        .ok_or_else(|| format!("Missing or invalid {name}"))
-}
-
 fn allowed_model(provider: &str, model: &str) -> bool {
     matches!((provider, model),
         ("groq", "whisper-large-v3-turbo" | "whisper-large-v3") |
@@ -193,19 +270,21 @@ fn allowed_model(provider: &str, model: &str) -> bool {
 
 #[tauri::command]
 pub async fn cloud_transcribe_chunk(
-    db: State<'_, LocalDb>, state: State<'_, PrivacyState>, request: Request<'_>,
-) -> Result<serde_json::Value, String> {
-    let token = header(&request, "x-clipper-cloud-token")?;
-    let model = header(&request, "x-clipper-cloud-model")?;
-    let InvokeBody::Raw(audio) = request.body() else { return Err("Expected raw audio".into()); };
-    if audio.is_empty() || audio.len() > MAX_AUDIO { return Err("Invalid cloud audio size".into()); }
+    db: State<'_, LocalDb>, state: State<'_, PrivacyState>, token: String, model: String, chunk_index:u32,
+) -> Result<AudioResponse, String> {
     let (op, api_key) = {
         let mut active = state.0.lock().await;
         acquire(&db.database, &mut active, &token, "transcription").await?
     };
     if !allowed_model(&op.provider, &model) { return Err("Model is not allowed for this provider".into()); }
+    let source = op.audio.clone().ok_or("Cloud audio is not authorized")?;
+    let cancel = op.cancel.clone();
+    let (audio,start_sec) = tauri::async_runtime::spawn_blocking(move || {
+        source.lock().map_err(|_| "Audio source unavailable".to_string())?.read_chunk(chunk_index,&cancel)
+    }).await.map_err(|_| "Audio preparation failed".to_string())??;
+    if op.expires <= Instant::now() || op.cancel.is_cancelled() { return Err("Cloud operation cancelled or expired".into()); }
     let (url, _) = endpoints(&op.provider)?;
-    let part = Part::bytes(audio.clone()).file_name("transcribe-audio.mp3").mime_str("audio/mpeg")
+    let part = Part::bytes(audio).file_name("transcribe-audio.wav").mime_str("audio/wav")
         .map_err(|_| "Invalid audio MIME type")?;
     let form = Form::new().part("file", part).text("model", model)
         .text("response_format", "verbose_json").text("timestamp_granularities[]", "word");
@@ -223,7 +302,8 @@ pub async fn cloud_transcribe_chunk(
                 if body.len() + chunk.len() > MAX_RESPONSE { return Err("Cloud response too large".into()); }
                 body.extend_from_slice(&chunk);
             }
-            serde_json::from_slice(&body).map_err(|_| "Invalid cloud response".into())
+            let response=serde_json::from_slice(&body).map_err(|_| "Invalid cloud response".to_string())?;
+            Ok(AudioResponse {response,start_sec})
         } => result,
     }
 }
@@ -259,17 +339,42 @@ mod tests {
         active.keys.insert("groq".into(), "test-key".into());
         let permission = ProjectPermission { enabled: true, remind: true, revision: "r1".into() };
         RecordRepository::put(&db.database, super::super::NAMESPACE.into(), "p1:groq".into(), Some("p1".into()), serde_json::to_value(&permission).unwrap()).await.unwrap();
-        assert!(register_operation(&db.database, &mut active, "p2".into(), "groq".into(), "transcription".into(), permission.clone()).await.is_err());
-        assert!(register_operation(&db.database, &mut active, "p1".into(), "openrouter".into(), "transcription".into(), permission.clone()).await.is_err());
-        let token = register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "transcription".into(), permission).await.unwrap();
-        assert!(acquire(&db.database, &mut active, "forged", "transcription").await.is_err());
+        assert!(register_operation(&db.database, &mut active, "p2".into(), "groq".into(), "credential-test".into(), permission.clone(),None).await.is_err());
+        assert!(register_operation(&db.database, &mut active, "p1".into(), "openrouter".into(), "credential-test".into(), permission.clone(),None).await.is_err());
+        assert!(register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "transcription".into(), permission.clone(),None).await.is_err());
+        let token = register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "credential-test".into(), permission,None).await.unwrap();
+        assert!(acquire(&db.database, &mut active, "forged", "credential-test").await.is_err());
+        assert!(acquire(&db.database, &mut active, &token, "transcription").await.is_err());
+        let (op, _) = acquire(&db.database, &mut active, &token, "credential-test").await.unwrap();
         assert!(acquire(&db.database, &mut active, &token, "credential-test").await.is_err());
-        let (op, _) = acquire(&db.database, &mut active, &token, "transcription").await.unwrap();
         active.revoke("p1", "groq");
         assert!(op.cancel.is_cancelled());
-        assert!(acquire(&db.database, &mut active, &token, "transcription").await.is_err());
+        assert!(acquire(&db.database, &mut active, &token, "credential-test").await.is_err());
         db.database.close().await.unwrap();
         let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn native_audio_scope_and_exact_samples() {
+        let root=std::env::temp_dir().join(format!("cloud-source-{}",uuid::Uuid::new_v4()));
+        let p1=root.join("p1"); let p2=root.join("p2");
+        std::fs::create_dir_all(&p1).unwrap(); std::fs::create_dir_all(&p2).unwrap();
+        let name=format!("transcribe-audio-{}.wav",uuid::Uuid::new_v4());
+        let spec=hound::WavSpec{channels:1,sample_rate:SAMPLE_RATE,bits_per_sample:16,sample_format:hound::SampleFormat::Int};
+        let mut writer=hound::WavWriter::create(p2.join(&name),spec).unwrap();
+        for sample in [1i16,-7,32500] {writer.write_sample(sample).unwrap();}
+        writer.finalize().unwrap();
+        assert!(CloudAudio::open(&p1,&name).is_err());
+        assert!(CloudAudio::open(&p1,&format!("../p2/{name}")).is_err());
+        let mut source=CloudAudio::open(&p2,&name).unwrap();
+        assert_eq!(source.chunk_count(),1);
+        let cancel=CancellationToken::new();
+        assert!(source.read_chunk(1,&cancel).is_err());
+        let (data,offset)=source.read_chunk(0,&cancel).unwrap();
+        assert_eq!(offset,0.0);
+        let mut decoded=hound::WavReader::new(Cursor::new(data)).unwrap();
+        assert_eq!(decoded.samples::<i16>().collect::<Result<Vec<_>,_>>().unwrap(),vec![1,-7,32500]);
+        assert!(source.read_chunk(0,&cancel).is_err());
+        drop(source); std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn endpoint_and_model_allowlist() {

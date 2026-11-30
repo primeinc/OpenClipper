@@ -179,7 +179,7 @@ pub async fn set_project_privacy(
         let name = project["name"].as_str().unwrap_or("Unnamed project");
         let description = match provider.as_str() {
             "groq" => "Groq (api.groq.com): sends selected audio and credentials.",
-            "openrouter" => "OpenRouter (openrouter.ai): sends selected audio and credentials.",
+            "openrouter" => "OpenRouter (openrouter.ai): sends selected audio and credentials; audio may be routed to downstream model providers.",
             "youtube" => "YouTube and Google video servers: sends a requested video ID and network metadata.",
             "youtube-publish" => "Google YouTube Data API: sends the selected rendered export, approved metadata and user access token directly to Google.",
             "x-publish" => "X API: sends the selected rendered export, approved post text and user access token directly to X.",

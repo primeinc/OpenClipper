@@ -680,7 +680,7 @@ pub fn vocals_output_path(input_wav: &Path) -> PathBuf {
     input_wav
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("transcribe-audio-vocals.wav")
+        .join(format!("{}-vocals.wav",input_wav.file_stem().and_then(|s|s.to_str()).unwrap_or("transcribe-audio")))
 }
 
 #[cfg(test)]

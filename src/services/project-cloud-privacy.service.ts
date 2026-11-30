@@ -14,6 +14,7 @@ export type CloudOperationPermit = Readonly<{
   provider: CloudTranscriptionProvider;
   purpose: Purpose;
   token: string;
+  chunkCount: number;
   signal: AbortSignal;
 }>;
 const PREFIX = "openclipper:privacy:v1:";
@@ -68,18 +69,18 @@ export function clearProjectCloudPermissions(projectId: string): void {
   localStorage.removeItem(projectKey(projectId) + "engine");
 }
 export async function authorizeCloudOperation(
-  projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal,
+  projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal, audioFileName?: string,
 ): Promise<CloudOperationPermit> {
   signal?.throwIfAborted();
   // The native side loads the grant, displays the reminder, rechecks it and
   // creates the permit. Renderer storage and saved credentials grant nothing.
-  const token = await invoke<string>("begin_cloud_operation", { projectId, provider, purpose });
+  const { token, chunkCount } = await invoke<{token:string; chunkCount:number}>("begin_cloud_operation", { projectId, provider, purpose, audioFileName });
   if (signal?.aborted) {
     await invoke("finish_cloud_operation", { token });
     signal.throwIfAborted();
   }
   const controller = new AbortController();
-  const permit = Object.freeze({ projectId, provider, purpose, token, signal: controller.signal });
+  const permit = Object.freeze({ projectId, provider, purpose, token, chunkCount, signal: controller.signal });
   const abort = () => finishCloudOperation(permit);
   signal?.addEventListener("abort", abort, { once: true });
   active.set(permit, { controller, cleanup: () => signal?.removeEventListener("abort", abort) });
