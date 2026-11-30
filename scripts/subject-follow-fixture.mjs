@@ -10,15 +10,17 @@ function run(args) {
   assert.equal(p.status, 0, p.error?.message ?? p.stderr?.toString());
   return p.stdout;
 }
-export function makeMovingSubjectVideo(path, image, count) {
+export function makeMovingSubjectVideo(path, image, count, hardCut = false) {
   // 730 px travel exceeds any stationary 9:16 cover crop (405 px).
   const duration = count/30;
   run(["-y","-f","lavfi","-i",`color=c=0x606060:s=1280x720:r=30:d=${duration}`,
     "-loop","1","-framerate","30","-i",image,"-filter_complex",
-    "[1:v]scale=512:512,drawbox=x=212:y=82:w=14:h=14:color=0x00ff00:t=fill[person];[0:v][person]overlay=x='30+730*min(t/9,1)':y=100:shortest=1",
+    hardCut
+      ? "[0:v]drawbox=x=0:y=0:w=iw:h=ih:color=0x283854:t=fill:enable='gte(t,5)'[bg];[1:v]scale=512:512,drawbox=x=212:y=82:w=14:h=14:color=0x00ff00:t=fill[person];[bg][person]overlay=x='if(lt(t,5),30+40*t,760-40*(t-5))':y=100:shortest=1"
+      : "[1:v]scale=512:512,drawbox=x=212:y=82:w=14:h=14:color=0x00ff00:t=fill[person];[0:v][person]overlay=x='30+730*min(t/9,1)':y=100:shortest=1",
     "-frames:v",String(count),"-an","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-b_strategy","0","-g","60","-sc_threshold","0",path]);
 }
-export function assertSubjectFollow(path, count, label) {
+export function assertSubjectFollow(path, count, label, cuts = []) {
   const w=180,h=320;
   const bytes=run(["-i",path,"-map","0:v:0","-vf",`scale=${w}:${h}`,"-an","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","pipe:1"]);
   assert.equal(bytes.length,count*w*h*3,label+": frame count");
@@ -36,7 +38,7 @@ export function assertSubjectFollow(path, count, label) {
   const safe=observed.filter(x=>x>=.05&&x<=.95);
   const errors=observed.map(x=>Math.abs(x-.5)).sort((a,b)=>a-b);
   const p95Error=errors[Math.floor(errors.length*.95)] ?? 1;
-  const maxJump=Math.max(0,...positions.slice(1).map((x,i)=>x===null||positions[i]===null ? 0 : Math.abs(x-positions[i])));
+  const maxJump=Math.max(0,...positions.slice(1).map((x,i)=>cuts.includes(i+1)||x===null||positions[i]===null ? 0 : Math.abs(x-positions[i])));
   const ref=readReferenceVideo(path,90,160);
   assert.equal(ref.pts.length,count);
   assert.ok(ref.pts.every((t,i)=>Math.abs(t-i/30)<.001),label+": presentation timestamps");
@@ -48,6 +50,11 @@ export function assertSubjectFollow(path, count, label) {
   // An adjacent target jump of >8% of the output width is a discontinuity,
   // not the normal residual motion of the smooth camera trajectory.
   assert.ok(maxJump<=.08,label+": abrupt camera jump");
+  for(const cut of cuts) {
+    const before=positions.slice(cut-30,cut),after=positions.slice(cut,cut+30);
+    assert.ok(before.filter(x=>x!==null&&x>=.05&&x<=.95).length>=27,label+": lost subject before cut");
+    assert.ok(after.filter(x=>x!==null&&x>=.05&&x<=.95).length>=27,label+": lost subject after cut");
+  }
   return {frames:count,visible:observed.length,safe:safe.length,p95Error,maxJump,positions};
 }
 

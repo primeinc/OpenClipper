@@ -18,6 +18,7 @@ const DETECTOR = process.env.CLIPPER_LEGACY_TRACKING_CACHE ? LEGACY_DETECTOR : "
 const CASES = {
   "native-subject-follow-sar": { vision: true, sar: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-rotation": { vision: true, rotated: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
+  "native-subject-follow-cut": { vision: true, hardCut: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-split-pan": { pan: true, split: true, frameCount: 90, width: 1920, height: 720, formatIds: ["vertical-short"] },
@@ -44,7 +45,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false, seedOldTrim = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false, seedOldTrim = false, hardCut = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -57,7 +58,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     assert.ok(process.env.CLIPPER_SUBJECT_FIXTURE, "Missing pinned person image");
     const pristine = noCtts ? source + ".pristine.mp4" : source;
     const original = sar || rotated ? source + ".canonical.mp4" : pristine;
-    makeMovingSubjectVideo(original, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount);
+    makeMovingSubjectVideo(original, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount, hardCut);
     if (sar || rotated) {
       const coded = rotated ? source + ".coded.mp4" : pristine;
       const encoded=spawnSync("ffmpeg",["-v","error","-y","-i",original,"-vf",sar?"scale=960:720,setsar=4/3":"transpose=clock","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-g","60","-an",coded],{windowsHide:true});
@@ -67,7 +68,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         assert.equal(tagged.status,0,tagged.stderr?.toString());
       }
     }
-    if (!noCtts && !sar && !rotated) verifySubjectFollowOracle(pristine, directory, frameCount);
+    if (!noCtts && !sar && !rotated && !hardCut) verifySubjectFollowOracle(pristine, directory, frameCount);
     if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30;
     start = 0;
@@ -174,6 +175,24 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     await put("clipper-clips", id + ":auto-parts", clip(0, duration));
     await put("clipper-clips", id + ":manual", clip(start, end));
     await put("clipper-render-queue", id, { 0: formatIds });
+    if (process.env.CLIPPER_CAPTURE_VISION === "1" && vision) {
+      await evaluate(`(() => {
+        const registry = window.__OPEN_CLIPPER_NATIVE_JOB_HANDLERS__ ??= new Map();
+        const set = registry.set;
+        window.__captureVision = [];
+        registry.set = function (key, value) {
+          if (key.startsWith("winml-")) {
+            const receive = value.receive;
+            value.receive = function (envelope) {
+              window.__captureVision.push(structuredClone(envelope));
+              return receive.call(this, envelope);
+            };
+          }
+          return set.call(this, key, value);
+        };
+        return true;
+      })()`);
+    }
     await evaluate(`(() => { history.pushState({}, "", "/clipper/${id}"); dispatchEvent(new PopStateEvent("popstate")); return location.pathname; })()`);
     const click = (pattern, selector = 'button,[role="button"]') => evaluate(`(() => {
       const regex = new RegExp(${JSON.stringify(pattern)}, "i");
@@ -197,6 +216,31 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
       if (process.env.CLIPPER_DESKTOP_PROOF_DIR) {
         await mkdir(process.env.CLIPPER_DESKTOP_PROOF_DIR, { recursive: true });
         await writeFile(join(process.env.CLIPPER_DESKTOP_PROOF_DIR, mode + "-analysis.json"), JSON.stringify({ face, analysis }));
+        if (process.env.CLIPPER_CAPTURE_VISION === "1") {
+          const envelopes = await evaluate("window.__captureVision");
+          assert.ok(envelopes.length > 0, "Native subject analysis was not captured");
+          const messages = envelopes.sort((a,b)=>a.sequence-b.sequence).map(e=>e.message);
+          const progress = messages.filter(m=>m.type==="progress").map(m=>m.payload);
+          const summary = messages.find(m=>m.type==="result")?.payload;
+          assert.ok(summary);
+          const detections = progress.flatMap(p=>[...(p.subjectSample?[p.subjectSample]:[]),...(p.subjectSamples??[])]);
+          assert.equal(detections.length,summary.subjectSampleCount);
+          const input = {
+            clipStart:0, clipEnd:duration, detections, faces:face.samples,
+            sceneCuts:summary.sceneCutTimestamps,
+            hasSolidColorBackground:summary.hasSolidColorBackground,
+            solidBackgroundColor:summary.solidBackgroundColor??undefined,
+            staticFeatureSamples:summary.staticFeatureSamples,
+            contentRect:summary.contentRect,
+            targetAspectRatios:{youtube:16/9,instagram:1,"vertical-short":9/16,"instagram-portrait":4/5},
+            frameWidth:face.samples[0].frameW,frameHeight:face.samples[0].frameH,
+            sourceFrameRate:summary.sourceFrameRate,trackerVersion:summary.trackerVersion,
+            enhancedIdentityFusion:true
+          };
+          await writeFile(join(process.env.CLIPPER_DESKTOP_PROOF_DIR, "hard-cut-input.json"), JSON.stringify(input));
+          console.log("CAPTURED_VISION",JSON.stringify({subjects:detections.length,cuts:input.sceneCuts}));
+          return;
+        }
       }
     }
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
@@ -265,7 +309,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         })()`);
       }
     }
-    if (process.env.CLIPPER_CHECK_PLAYBACK === "1" && (fullPreview || vision)) {
+    if (process.env.CLIPPER_CHECK_PLAYBACK === "1" && (fullPreview || vision) && !hardCut) {
       const selector='[aria-label="TikTok / YouTube Shorts"] canvas';
       const limit=vision?8.5:2.7;
       await poll("Actual playback preview ready",()=>evaluate(`(() => {
@@ -385,7 +429,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
       await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
       let actual, expectedIds, expectedPts;
       if (vision) {
-        actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId);
+        actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId, hardCut ? [150] : []);
       } else if (pan) {
         expectedIds = ids.filter(i => (i+1)/30 > start + rangeOffset && i/30 < end + rangeOffset);
         expectedPts = expectedIds.map(i => Math.max(0, i/30-start-rangeOffset));
