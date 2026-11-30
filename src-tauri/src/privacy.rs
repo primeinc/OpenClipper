@@ -20,6 +20,7 @@ pub fn get_model_downloads_allowed() -> bool {
 
 #[tauri::command]
 pub async fn set_model_downloads_allowed(app: AppHandle, allowed: bool) -> Result<(), String> {
+    let previous = MODEL_DOWNLOAD_EPOCH.load(Ordering::Acquire);
     if allowed {
         let accepted = tauri::async_runtime::spawn_blocking(move || {
             app.dialog().message("Allow explicit public model downloads for this session? The model CDN receives your IP address and requested model filename. No project media is uploaded. You can disable downloads in Settings.")
@@ -27,8 +28,12 @@ pub async fn set_model_downloads_allowed(app: AppHandle, allowed: bool) -> Resul
                 .buttons(MessageDialogButtons::OkCancel).blocking_show()
         }).await.map_err(|_| "Privacy confirmation failed".to_string())?;
         if !accepted { return Err("Model download permission cancelled".into()); }
+        let next = if previous % 2 == 1 { previous + 2 } else { previous + 1 };
+        MODEL_DOWNLOAD_EPOCH.compare_exchange(previous, next, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "Model permission changed during confirmation; review Settings again.".to_string())?;
+    } else {
+        change_model_download_permission(false);
     }
-    change_model_download_permission(allowed);
     Ok(())
 }
 fn change_model_download_permission(allowed: bool) {
