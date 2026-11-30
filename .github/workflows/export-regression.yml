@@ -17,14 +17,20 @@ jobs:
         with:
           node-version: "22"
       - name: Install locked dependencies
+        id: deps
         run: npm ci
       - name: Unit tests
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npm test
       - name: Type check
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx tsc --noEmit
       - name: Lint
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npm run lint
       - name: Ensure FFmpeg is available
+        id: ffmpeg
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: pwsh
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
@@ -34,4 +40,5 @@ jobs:
           ffmpeg -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Real Windows Edge media regression
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
         run: node scripts/smoke-render.mjs
