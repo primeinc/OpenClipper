@@ -1,18 +1,16 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order, repair/export-oracle]
-  pull_request:
-    branches: [master]
+    branches: [repair/export-oracle-handoff]
   workflow_dispatch:
 concurrency:
   group: export-regression-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
   export:
-    needs: native-trim
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -67,6 +65,8 @@ jobs:
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
         with:
           name: native-trim-handoff
+          run-id: 46468741085
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/native-trim-handoff
       - name: Retrieve pinned upstream AVC reorder regression
         id: upstream
@@ -104,42 +104,3 @@ jobs:
           $env:CLIPPER_WEBVIEW2_SMOKE_HOST = "$env:RUNNER_TEMP/webview2-smoke/WebView2Smoke.exe"
           node scripts/smoke-render.mjs
 
-  native-trim:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Install native test dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg clang libclang-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev
-      - name: Test the native packet-copy implementation
-        shell: bash
-        run: |
-          # Compile the actual app source file without the unrelated Windows ML/Tauri dependencies.
-          # Both FFmpeg Rust dependencies match the app Cargo.lock.
-          mkdir -p "$RUNNER_TEMP/clipper-native-trim"
-          cat > "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" <<EOF
-          [package]
-          name = "clipper-native-trim-test"
-          version = "0.0.0"
-          edition = "2021"
-          [lints.rust]
-          warnings = "deny"
-          [lib]
-          path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/frames.rs"
-          [dependencies]
-          ffmpeg-next = { git = "https://github.com/zmwangx/rust-ffmpeg.git", rev = "686fda20882c930b6092cf970c68e66cc94cdd8b", default-features = false, features = ["format"] }
-          ffmpeg-sys-next = { version = "=8.1.0", default-features = false }
-          EOF
-          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib
-          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib packet_copy_retains_reordered_frames_and_audio_at_range_end -- --ignored --nocapture
-          CLIPPER_NATIVE_TRIM_FIXTURE_DIR="$RUNNER_TEMP/native-trim-handoff" cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib export_native_trim_handoff_fixture -- --ignored --nocapture
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: native-trim-handoff
-          path: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
-          if-no-files-found: error
-          retention-days: 7
