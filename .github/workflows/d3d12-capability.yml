@@ -1,0 +1,40 @@
+name: D3D12 capability diagnostic
+on:
+  push:
+    branches: [diag/d3d12-capability]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile actual capability probe and test hosted adapter
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
+          $dir = Join-Path $env:RUNNER_TEMP 'capability-probe'
+          New-Item -ItemType Directory -Path "$dir/src" -Force | Out-Null
+          @'
+          [package]
+          name = "capability-probe"
+          version = "0.1.0"
+          edition = "2021"
+          [dependencies]
+          log = "0.4"
+          windows = { version = "=0.61.3", features = ["Win32_Foundation","Win32_Graphics_Dxgi","Win32_Graphics_Direct3D","Win32_Graphics_Direct3D12"] }
+          '@ | Set-Content "$dir/Cargo.toml"
+          Copy-Item src-tauri/src/transcription/directml_adapter.rs "$dir/src/directml_adapter.rs"
+          @'
+          mod directml_adapter;
+          fn main() {
+              let available = directml_adapter::has_d3d12_hardware_adapter();
+              println!("D3D12_HARDWARE_AVAILABLE={available}");
+              assert!(!available, "Hosted Hyper-V runner must select bundled ORT");
+          }
+          '@ | Set-Content "$dir/src/main.rs"
+          cargo run --manifest-path "$dir/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "D3D12 probe failed" }
