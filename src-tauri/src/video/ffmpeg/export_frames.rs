@@ -301,7 +301,7 @@ fn drain<F: FnMut(Vec<u8>) -> Result<(), String>>(
 /// Decode a selected window from the native source. Read errors are not EOF.
 /// The receiver supplies bounded backpressure; no whole-clip frame cache.
 pub(crate) fn decode_export_frames(
-    path: &Path, video_ordinal: usize, start: f64, end: f64, cancel: &AtomicBool,
+    path: &Path, video_ordinal: usize, video_track_count: usize, start: f64, end: f64, cancel: &AtomicBool,
     mut emit: impl FnMut(Vec<u8>) -> Result<(), String>,
 ) -> Result<(), String> {
     if !start.is_finite() || !end.is_finite() || end <= start || start < 0.0 {
@@ -313,8 +313,13 @@ pub(crate) fn decode_export_frames(
     let mut input = ffmpeg::format::input(path).map_err(|e| format!("Cannot open export video: {e}"))?;
     // The ordinal matches Input.getVideoTracks() in the prepared container,
     // not the container's arbitrary track identifier.
-    let stream = input.streams().filter(|s| s.parameters().medium() == Type::Video)
-        .nth(video_ordinal).ok_or("Selected export video track is missing")?;
+    let video_streams = input.streams().filter(|s| s.parameters().medium() == Type::Video
+        && !s.disposition().contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC))
+        .collect::<Vec<_>>();
+    if video_streams.len() != video_track_count {
+        return Err(format!("Video track inventory differs between container readers: expected {video_track_count}, found {}", video_streams.len()));
+    }
+    let stream = video_streams.into_iter().nth(video_ordinal).ok_or("Selected export video track is missing")?;
     let stream_index = stream.index();
     let codec_id = stream.parameters().id();
     let time_base = f64::from(stream.time_base());
@@ -416,7 +421,7 @@ mod tests {
             assert!(status.success());
             for (start, end, first, stop) in [(0.0, 6.0, 0, 180), (0.705, 5.295, 21, 159), (2.105, 4.495, 63, 135), (5.705, 6.0, 171, 180)] {
                 let mut seen = Vec::new();
-                decode_export_frames(&source, 0, start, end, &AtomicBool::new(false), |bytes| {
+                decode_export_frames(&source, 0, 1, start, end, &AtomicBool::new(false), |bytes| {
                     assert_eq!(word(&bytes, 1) as usize, seen.len(), "transport sequence");
                     let id = identity(&bytes);
                     assert!((timestamp(&bytes) - id as f64 / 30.0).abs() < 0.000001, "picture/PTS mismatch");
@@ -427,7 +432,7 @@ mod tests {
             }
             let cancelled = AtomicBool::new(false);
             let mut seen = 0;
-            assert!(decode_export_frames(&source, 0, 0.0, 6.0, &cancelled, |_| {
+            assert!(decode_export_frames(&source, 0, 1, 0.0, 6.0, &cancelled, |_| {
                 seen += 1;
                 if seen == 3 { cancelled.store(true, Ordering::Release); }
                 Ok(())
@@ -455,7 +460,7 @@ mod tests {
                 .filter_map(|line| line.split(',').next()?.trim().parse().ok()).collect();
             assert_eq!(pts.len(), count, "{var}: oracle frame count");
             let mut seen = 0;
-            decode_export_frames(&path, 0, 0.0, 2.0, &AtomicBool::new(false), |bytes| {
+            decode_export_frames(&path, 0, 1, 0.0, 2.0, &AtomicBool::new(false), |bytes| {
                 assert_eq!(word(&bytes, 1) as usize, seen);
                 assert_eq!(word(&bytes, 6), 1, "expected I420 upstream fixture");
                 assert!((timestamp(&bytes) - pts[seen]).abs() < 0.000001, "{var}: wrong PTS at frame {seen}");
@@ -479,7 +484,7 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing no-CTTS fixture"));
         for (start, end, first, stop) in [(0.0, 6.0, 0u32, 180u32), (0.705, 5.295, 21, 159), (2.105, 4.495, 63, 135), (5.705, 6.0, 171, 180)] {
             let mut seen = Vec::new();
-            decode_export_frames(&path, 0, start, end, &AtomicBool::new(false), |bytes| {
+            decode_export_frames(&path, 0, 1, start, end, &AtomicBool::new(false), |bytes| {
                 assert_eq!(word(&bytes, 1) as usize, seen.len());
                 let id = identity(&bytes);
                 assert!((timestamp(&bytes) - id as f64 / 30.0).abs() < 0.000001, "missing CTTS: picture {id} given PTS {}", timestamp(&bytes));
@@ -489,4 +494,56 @@ mod tests {
             assert_eq!(seen, (first..stop).collect::<Vec<_>>(), "missing CTTS: {start}..{end}");
         }
     }
+    #[test]
+    #[ignore = "requires FFmpeg and libx264 on PATH"]
+    fn native_export_preserves_vfr_and_selects_video_not_artwork() {
+        let source = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing numbered source fixture"));
+        let original = std::path::PathBuf::from(format!("{}.original.mp4", source.display()));
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-vfr-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        let vfr = dir.0.join("vfr.mp4");
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&original)
+            .args(["-an", "-vf", "setpts=N/(30*TB)+floor(N/3)/(30*TB)", "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "3", "-b_strategy", "0", "-g", "60"])
+            .arg(&vfr).status().unwrap();
+        assert!(status.success());
+        let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
+            .arg(&vfr).output().unwrap();
+        assert!(probe.status.success());
+        let pts: Vec<f64> = String::from_utf8(probe.stdout).unwrap().lines()
+            .filter_map(|line| line.split(',').next()?.trim().parse().ok()).collect();
+        assert_eq!(pts.len(), 180);
+        assert!(pts.windows(2).any(|p| p[1] - p[0] > 0.05), "VFR fixture must have unequal intervals");
+        let mut seen = 0;
+        decode_export_frames(&vfr, 0, 1, 0.0, 8.0, &AtomicBool::new(false), |bytes| {
+            assert_eq!(identity(&bytes), seen as u32);
+            assert!((timestamp(&bytes) - pts[seen]).abs() <= 0.000001);
+            seen += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, 180);
+        let cover = dir.0.join("cover.jpg");
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", "-threads", "1"])
+            .arg(&cover).status().unwrap();
+        assert!(status.success());
+        let multi = dir.0.join("two-tracks-and-cover.mp4");
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&original).arg("-i").arg(&vfr).arg("-i").arg(&cover)
+            .args(["-map", "0:v", "-map", "1:v", "-map", "2:v", "-c", "copy", "-disposition:v:2", "attached_pic"])
+            .arg(&multi).status().unwrap();
+        assert!(status.success());
+        let mut count = 0;
+        decode_export_frames(&multi, 1, 2, 0.0, 8.0, &AtomicBool::new(false), |bytes| {
+            assert_eq!(identity(&bytes), count as u32);
+            assert!((timestamp(&bytes) - pts[count]).abs() <= 0.000001);
+            count += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(count, 180);
+        let err = decode_export_frames(&multi, 0, 1, 0.0, 1.0, &AtomicBool::new(false), |_| panic!("Wrong track inventory must not emit pictures")).unwrap_err();
+        assert!(err.contains("inventory differs"), "{err}");
+        eprintln!("180 VFR pictures, 180 second-track VFR pictures, attached artwork excluded, mismatched inventory rejected");
+    }
+
 }

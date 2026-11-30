@@ -30,7 +30,7 @@ impl ExportFrameStreams {
 #[tauri::command]
 pub fn open_clipper_export_frames(
     streams: State<'_, ExportFrameStreams>, jobs: State<'_, NativeJobRegistry>,
-    session_id: String, job_id: String, file_path: String, video_ordinal: usize,
+    session_id: String, job_id: String, file_path: String, video_ordinal: usize, video_track_count: usize,
     start_sec: f64, end_sec: f64,
 ) -> Result<(), String> {
     let mut active = streams.0.lock().map_err(|_| "Export frame registry unavailable")?;
@@ -44,7 +44,7 @@ pub fn open_clipper_export_frames(
     drop(active);
     let registry = jobs.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = decode_export_frames(Path::new(&file_path), video_ordinal, start_sec, end_sec, &cancel, |bytes| {
+        let result = decode_export_frames(Path::new(&file_path), video_ordinal, video_track_count, start_sec, end_sec, &cancel, |bytes| {
             if cancel.load(Ordering::Acquire) { return Err("Export frame stream cancelled".into()); }
             tx.blocking_send(Ok(Some(bytes))).map_err(|_| "Export frame consumer closed".into())
         });

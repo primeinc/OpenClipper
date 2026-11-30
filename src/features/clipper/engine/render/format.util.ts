@@ -220,7 +220,8 @@ export async function renderClipperFormat(
     });
     const nativePath = isTauri() ? getNativeFilePath(trimmedFile) : null;
     if (isTauri() && !nativePath) throw new Error("Desktop export requires a prepared native media file. Reopen the project and retry.");
-    const videoOrdinal = (await input.getVideoTracks()).indexOf(videoTrack);
+    const videoTracks = await input.getVideoTracks();
+    const videoOrdinal = videoTracks.indexOf(videoTrack);
     if (videoOrdinal < 0) throw new Error("Selected video track is missing");
     const audioTrack = (await input.getAudioTracks())[0] ?? null;
     const transcodeAudio = audioTrack != null && (clipWindow != null || audioTrack.codec !== "aac");
@@ -342,7 +343,7 @@ export async function renderClipperFormat(
     const processVideo = async (): Promise<void> => {
       const sink = nativePath ? null : new VideoSampleSink(videoTrack, { hardwareAcceleration: decodeAcceleration });
       const frames = (start: number, end: number) => nativePath
-        ? nativeExportFrames(nativePath, videoOrdinal, start, end, signal)
+        ? nativeExportFrames(nativePath, videoOrdinal, videoTracks.length, start, end, signal)
         : start === 0 && end === totalDuration && !clipWindow ? sink!.samples() : sink!.samples(start, end);
 
       if (!clipWindow) {

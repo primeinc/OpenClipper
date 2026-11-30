@@ -59,7 +59,7 @@ describe("native export picture transport", () => {
     const messages = [picture({ sequence: 0, pts: 0, value: 32 }), picture({ sequence: 1, pts: .033, value: 33 }), new ArrayBuffer(0)];
     ipc.mockImplementation(async cmd => cmd === "next_clipper_export_frame" ? messages.shift() : undefined);
     const seen = [];
-    for await (const sample of nativeExportFrames("C:/media.mp4", 0, 0, 1, new AbortController().signal)) {
+    for await (const sample of nativeExportFrames("C:/media.mp4", 0, 1, 0, 1, new AbortController().signal)) {
       const bytes = new Uint8Array(sample.allocationSize());
       await sample.copyTo(bytes);
       seen.push([bytes[0], sample.timestamp]);
@@ -67,7 +67,7 @@ describe("native export picture transport", () => {
     }
     expect(seen).toEqual([[32, 0], [33, .033]]);
     expect(ipc.mock.calls).toEqual([
-      ["open_clipper_export_frames", { ...key, filePath: "C:/media.mp4", videoOrdinal: 0, startSec: 0, endSec: 1 }],
+      ["open_clipper_export_frames", { ...key, filePath: "C:/media.mp4", videoOrdinal: 0, videoTrackCount: 1, startSec: 0, endSec: 1 }],
       ["next_clipper_export_frame", key], ["next_clipper_export_frame", key], ["next_clipper_export_frame", key],
       ["close_clipper_export_frames", key],
     ]);
@@ -75,7 +75,7 @@ describe("native export picture transport", () => {
 
   it("closes after a consumer stops early", async () => {
     ipc.mockImplementation(async cmd => cmd === "next_clipper_export_frame" ? picture() : undefined);
-    for await (const sample of nativeExportFrames("C:/media.mp4", 0, 0, 1, new AbortController().signal)) {
+    for await (const sample of nativeExportFrames("C:/media.mp4", 0, 1, 0, 1, new AbortController().signal)) {
       sample.close();
       break;
     }
@@ -85,7 +85,7 @@ describe("native export picture transport", () => {
   it("rejects non-increasing PTS rather than relabeling a second picture", async () => {
     const messages = [picture(), picture({ sequence: 1, value: 62 })];
     ipc.mockImplementation(async cmd => cmd === "next_clipper_export_frame" ? messages.shift() : undefined);
-    const stream = nativeExportFrames("C:/media.mp4", 0, 0, 1, new AbortController().signal);
+    const stream = nativeExportFrames("C:/media.mp4", 0, 1, 0, 1, new AbortController().signal);
     const first = await stream.next();
     if (first.done) throw new Error("Expected first picture");
     first.value.close();
@@ -105,7 +105,7 @@ describe("native export picture transport", () => {
       if (cmd === "close_clipper_export_frames") failRead(new Error("Native export frame stream ended"));
       return undefined;
     });
-    const read = nativeExportFrames("C:/media.mp4", 0, 0, 1, controller.signal).next();
+    const read = nativeExportFrames("C:/media.mp4", 0, 1, 0, 1, controller.signal).next();
     await started;
     controller.abort();
     await expect(read).rejects.toMatchObject({ name: "AbortError" });

@@ -38,7 +38,7 @@ export function parseNativeExportFrame(buffer: ArrayBuffer, expectedSequence: nu
 
 /** The native decoder owns compressed-picture reordering; every response owns its pixels. */
 export async function* nativeExportFrames(
-  filePath: string, videoOrdinal: number, startSec: number, endSec: number, signal: AbortSignal,
+  filePath: string, videoOrdinal: number, videoTrackCount: number, startSec: number, endSec: number, signal: AbortSignal,
 ): AsyncGenerator<VideoSample> {
   await ensureTauriFrontendSession();
   signal.throwIfAborted();
@@ -48,7 +48,7 @@ export async function* nativeExportFrames(
   let closing: Promise<void> | undefined;
   const close = () => closing ??= invoke<void>("close_clipper_export_frames", key);
   const cancel = () => { void close().catch(() => {}); };
-  await invoke<void>("open_clipper_export_frames", { ...key, filePath, videoOrdinal, startSec, endSec });
+  await invoke<void>("open_clipper_export_frames", { ...key, filePath, videoOrdinal, videoTrackCount, startSec, endSec });
   signal.addEventListener("abort", cancel, { once: true });
   let sequence = 0, last = -Infinity;
   try {
