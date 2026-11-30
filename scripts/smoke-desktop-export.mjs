@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
 
 export async function verifyDesktopExport({ evaluate, poll, directory, mode = "clean" }) {
@@ -54,32 +55,28 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     console.log("PASS actual clip selection in packaged UI");
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
     if (mode !== "clean") {
-      await evaluate(`(async () => {
-        const futureMode = ${JSON.stringify(mode.endsWith("-future"))};
-        let futureFrame = null;
-        if (futureMode) {
-          const video = document.createElement("video");
-          video.muted = true;
-          video.preload = "auto";
-          const src = [...document.querySelectorAll("video")].find(v => v.currentSrc)?.currentSrc;
-          if (!src) throw new Error("No native source URL on prepared project");
-          const event = (name, action) => new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("Timed out waiting for " + name)), 3500);
-            video.addEventListener(name, () => { clearTimeout(timer); resolve(); }, { once: true });
-            video.addEventListener("error", () => { clearTimeout(timer); reject(video.error); }, { once: true });
-            action();
-          });
-          await event("loadeddata", () => { video.src = src; video.load(); });
-          await event("seeked", () => { video.currentTime = 62 / 30 + 0.005; });
-          const canvas = new OffscreenCanvas(320, 180), ctx = canvas.getContext("2d");
-          ctx.drawImage(video, 0, 0, 320, 180);
-          const data = ctx.getImageData(0, 90, 320, 1).data;
-          let picture = 0;
-          for (let bit = 0; bit < 8; bit++) if (data[Math.floor((bit + .5) * 40) * 4] > 128) picture |= 1 << bit;
-          if (picture !== 62) throw new Error("Future source frame identity was " + picture + ", expected 62");
-          futureFrame = new VideoFrame(canvas, { timestamp: Math.round(62 / 30 * 1e6), duration: 33333 });
-          video.removeAttribute("src"); video.load();
-        }
+      // Read the actual future source picture using the independent decoder,
+      // rather than relying on canvas access to the native asset URL.
+      const futureMode = mode.endsWith("-future");
+      let futureBytes = "";
+      if (futureMode) {
+        const raw = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", source,
+          "-vf", "select=eq(n\\,62),scale=320:180,format=rgba", "-frames:v", "1", "-f", "rawvideo", "pipe:1"],
+          { windowsHide: true, maxBuffer: 1024 * 1024 });
+        assert.equal(raw.status, 0, raw.error?.message ?? raw.stderr?.toString());
+        assert.equal(raw.stdout.length, 320 * 180 * 4);
+        let picture = 0;
+        for (let bit = 0; bit < 8; bit++) if (raw.stdout[(90 * 320 + Math.floor((bit + .5) * 40)) * 4] > 128) picture |= 1 << bit;
+        assert.equal(picture, 62, "Future decoded source picture identity");
+        futureBytes = raw.stdout.toString("base64");
+      }
+      await evaluate(`(() => {
+        const futureMode = ${JSON.stringify(futureMode)};
+        const futureFrame = futureMode ? new VideoFrame(
+          Uint8Array.from(atob(${JSON.stringify(futureBytes)}), c => c.charCodeAt(0)),
+          { format: "RGBA", codedWidth: 320, codedHeight: 180, displayWidth: 1280, displayHeight: 720,
+            timestamp: Math.round(62 / 30 * 1e6), duration: 33333 }
+        ) : null;
         const NativeDecoder = globalThis.VideoDecoder;
         const state = { injected: false, preferences: [], restore: () => { globalThis.VideoDecoder = NativeDecoder; futureFrame?.close(); } };
         globalThis.__clipperFault = state;
