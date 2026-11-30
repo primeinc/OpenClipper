@@ -39,6 +39,9 @@ pub fn run() {
             let db_for_cleanup = local_db.database.clone();
             let app_for_cleanup = app.handle().clone();
             app.manage(local_db);
+            // Create the configured window only after installing the app-owned WebView2
+            // environment; the normal Tauri automatic creation path is disabled.
+            super::webview_privacy::create_main_window(app)?;
             tauri::async_runtime::spawn(async move {
                 match crate::storage::export_cleanup::purge_missing_on_disk(
                     &app_for_cleanup,

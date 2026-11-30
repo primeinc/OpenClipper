@@ -161,6 +161,10 @@ try {
   assert.equal(await invoke("get_external_links_allowed"), false);
   assert.equal(await invoke("get_model_downloads_allowed"), false);
   assert.equal(await invoke("get_local_diagnostics_enabled"), false);
+  const platformPrivacy = await invoke("get_webview_privacy_status");
+  assert.equal(platformPrivacy.customCrashReportingRequested,true,"Windows WebView2 must use the explicit pre-creation crash-reporting option");
+  assert.equal(platformPrivacy.appControlsPlatformTelemetry,false,"Do not advertise control of mandatory platform telemetry");
+  console.log("PASS WebView2 custom crash reporting option was read back before successful environment creation; not a packet-capture claim");
   const db = await invoke("local_database_info");
   assert.match(db.path, /com\.openclipper\.privacy[\\/]clipper\.sqlite3$/i);
   const id = randomUUID(), id2 = randomUUID();

@@ -14,6 +14,8 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
+        "generalAutofillEnabled": false,
         "title": "Open Clipper Privacy",
         "width": 1100,
         "height": 700,
