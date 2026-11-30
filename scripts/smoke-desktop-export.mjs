@@ -10,6 +10,7 @@ import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompos
 const CASES = {
   clean: {},
   "native-bframes": {},
+  "native-invalid-response": { corruptTransport: true },
   "native-stitch-audio": { stitch: true },
   "native-monotonic": { bFrames: 0 },
   "native-direct": { direct: true },
@@ -25,7 +26,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, stitch = false,
+    fixture, minDistinguishable, stitch = false, corruptTransport = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -157,6 +158,29 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
             },
           });
         }
+        if (${JSON.stringify(corruptTransport)}) {
+          // Tauri 2.11.5 core.js exposes the actual callback Map for debugging.
+          // Mutate one genuine raw frame response, not the exported file.
+          const callbacks = window.__TAURI_INTERNALS__.callbacks;
+          const originalSet = callbacks.set;
+          const originalRestore = state.restore;
+          state.responses = 0;
+          state.injected = 0;
+          callbacks.set = function(key, callback) {
+            return originalSet.call(this, key, function(data) {
+              if (data instanceof ArrayBuffer && data.byteLength === 64 + 1280 * 720 * 3 / 2) {
+                const header = new DataView(data);
+                if (header.getUint32(0, true) === 1 && header.getUint32(8, true) === 1280
+                  && header.getUint32(12, true) === 720 && ++state.responses === 12) {
+                  header.setUint32(4, header.getUint32(4, true) + 1, true);
+                  state.injected++;
+                }
+              }
+              return callback(data);
+            });
+          };
+          state.restore = () => { delete callbacks.set; originalRestore(); };
+        }
         globalThis.__clipperFault = state;
         globalThis.VideoDecoder = class extends NativeDecoder {
           constructor(init) { state.calls++; throw new Error("Browser video decoder used by native export"); }
@@ -168,6 +192,25 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     const renderStart = performance.now();
     await poll("Actual Render button", () => click("^Render 1 clip.*" + formatIds.length + " output"), 30000);
     console.log("PASS actual render button clicked", mode);
+    if (corruptTransport) {
+      const diagnostic = await poll("Actual renderer reports rejected native sequence", async () => {
+        const body = await evaluate("document.body.innerText");
+        return body.includes("Invalid native export picture metadata or sequence") ? body : false;
+      }, 60000);
+      const persisted = await invoke("clipper_exports_list", { projectId: id });
+      const exportDir = await invoke("ensure_clipper_project_exports_dir", { projectId: id });
+      const mp4Files = (await readdir(exportDir)).filter(file => file.endsWith(".mp4"));
+      const state = await evaluate("({ calls: __clipperFault.calls, responses: __clipperFault.responses, injected: __clipperFault.injected })");
+      assert.deepEqual(persisted, [], "Invalid native frame must not persist an export");
+      assert.deepEqual(mp4Files, [], "Invalid native frame must not leave an MP4");
+      assert.equal(state.injected, 1);
+      assert.equal(state.responses, 12);
+      assert.equal(state.calls, 0);
+      const receipt = { mode, state, persistedExports: 0, exportedFiles: [], error: diagnostic.includes("Invalid native export picture metadata or sequence") };
+      console.log("PASS packaged native transport rejection", JSON.stringify(receipt));
+      if (process.env.CLIPPER_DESKTOP_PROOF_DIR) await writeFile(join(process.env.CLIPPER_DESKTOP_PROOF_DIR, mode + ".json"), JSON.stringify(receipt, null, 2));
+      return;
+    }
     const persisted = await poll("All selected exports persisted via native IPC", async () => {
       const records = await invoke("clipper_exports_list", { projectId: id });
       return formatIds.every(formatId => records?.some(r => r.formatId === formatId && r.clipIndex === 0 && r.fileSize > 0)) ? records : false;

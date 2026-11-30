@@ -1,7 +1,7 @@
-name: Packaged native stitched A-V proof
+name: Packaged native transport rejection proof
 on:
   push:
-    branches: [repair/native-stitch-proof]
+    branches: [repair/native-transport-proof]
 permissions:
   contents: read
   actions: read
@@ -33,15 +33,15 @@ jobs:
           $exe = @(Get-ChildItem -Path $root -Recurse -Filter ffmpeg.exe)
           if ($exe.Count -ne 1) { throw 'Expected one pinned ffmpeg.exe' }
           $exe[0].DirectoryName >> $env:GITHUB_PATH
-      - name: Exercise disjoint clip intervals and verify actual audio and picture identity
+      - name: Reject malformed native sequence without publishing an incomplete export
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/stitched-proof
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-stitch-audio
+          CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/transport-proof
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-invalid-response
         run: node scripts/smoke-desktop.mjs "$env:RUNNER_TEMP/native-desktop" 6aeb62c3c4971bb304f2ac30b770c5d25cd60728
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: native-stitch-proof
-          path: ${{ runner.temp }}/stitched-proof
+          name: native-transport-proof
+          path: ${{ runner.temp }}/transport-proof
           if-no-files-found: error
           retention-days: 7
