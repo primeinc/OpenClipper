@@ -268,7 +268,8 @@ try {
   assert.equal(value.largestAudioInput, 1024, "AAC encoder received an oversized PCM block");
   assert.ok(value.largestAudioTimestampGap < 0.5, "AAC input chunks introduced a gap in the audio timeline");
   console.log("WebCodecs render passed:", JSON.stringify(value));
-  await cdp("Browser.close");
+  // Browser.close may terminate the target before its CDP reply arrives.
+  // The finally block owns teardown; do not await a reply from a closed browser.
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ id: 999999, method: "Browser.close" }));
