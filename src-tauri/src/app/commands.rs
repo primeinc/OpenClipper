@@ -8,8 +8,6 @@ macro_rules! invoke_handler {
             crate::commands::app_updates::get_app_name,
             crate::commands::app_updates::get_app_version,
             crate::commands::app_updates::is_app_updater_enabled,
-            crate::commands::app_updates::check_for_app_update,
-            crate::commands::app_updates::install_app_update,
             crate::commands::clipper::video::start_clipper_winml_analysis,
             crate::commands::clipper::video::start_clipper_media_repair,
             crate::commands::clipper::video::cancel_clipper_native_job,

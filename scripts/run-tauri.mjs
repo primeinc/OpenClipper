@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -48,36 +48,6 @@ const mergedEnv = {
   ...process.env,
 };
 
-const updaterPubkey = mergedEnv.OPEN_CLIPPER_UPDATER_PUBKEY?.trim();
-const updaterEndpoint = mergedEnv.OPEN_CLIPPER_UPDATER_ENDPOINT?.trim();
-const hasUpdaterConfig = Boolean(updaterPubkey) && Boolean(updaterEndpoint);
-
-const skipsBundle = forwardedArgs.includes("--no-bundle");
-
-if (mode === "build" && !skipsBundle) {
-  if (!hasUpdaterConfig) {
-    console.error(
-      "Missing OPEN_CLIPPER_UPDATER_PUBKEY or OPEN_CLIPPER_UPDATER_ENDPOINT in .env/.env.production.",
-    );
-    process.exit(1);
-  }
-
-  const inlinePrivateKey = mergedEnv.TAURI_SIGNING_PRIVATE_KEY?.trim();
-  const privateKeyPath = mergedEnv.TAURI_SIGNING_PRIVATE_KEY_PATH?.trim();
-
-  if (!inlinePrivateKey && !privateKeyPath) {
-    console.error(
-      "Missing TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH in .env/.env.production.",
-    );
-    process.exit(1);
-  }
-}
-
-const generatedConfigPath = resolve(
-  rootDir,
-  "src-tauri",
-  "tauri.updater.generated.json",
-);
 const preparedReleasePath = resolve(
   rootDir,
   "release_automation",
@@ -118,33 +88,10 @@ function warnIfReleaseVersionWasNotPrepared() {
   }
 }
 
-if (hasUpdaterConfig) {
-  const configOverlay = {
-    plugins: {
-      updater: {
-        pubkey: updaterPubkey,
-        endpoints: [updaterEndpoint],
-        windows: {
-          installMode: "passive",
-        },
-      },
-    },
-  };
-
-  writeFileSync(
-    generatedConfigPath,
-    `${JSON.stringify(configOverlay, null, 2)}\n`,
-  );
-}
-
 const tauriArgs = [mode];
 
 if (mode === "build") {
   warnIfReleaseVersionWasNotPrepared();
-}
-
-if (hasUpdaterConfig) {
-  tauriArgs.push("--config", generatedConfigPath);
 }
 
 tauriArgs.push(...forwardedArgs);
@@ -153,7 +100,7 @@ const childEnv = {
   ...mergedEnv,
   VCPKG_ROOT: mergedEnv.VCPKG_ROOT || "C:\\ffmpeg\\vcpkg",
   VCPKG_DEFAULT_TRIPLET:
-    mergedEnv.VCPKG_DEFAULT_TRIPLET || "x64-windows-static",
+    mergedEnv.VCPKG_DEFAULT_TRIPLET || "x64-windows-static-md",
 };
 
 // Privacy builds never upload source maps or runtime diagnostics.
@@ -163,21 +110,6 @@ delete childEnv.OPEN_CLIPPER_SENTRY_UPLOAD;
 for (const key of Object.keys(childEnv)) {
   if (key.startsWith("VITE_")) {
     delete childEnv[key];
-  }
-}
-
-if (!skipsBundle && !childEnv.TAURI_SIGNING_PRIVATE_KEY?.trim()) {
-  const privateKeyPath = childEnv.TAURI_SIGNING_PRIVATE_KEY_PATH?.trim();
-  if (privateKeyPath) {
-    if (!existsSync(privateKeyPath)) {
-      console.error(`Private key file not found: ${privateKeyPath}`);
-      process.exit(1);
-    }
-
-    childEnv.TAURI_SIGNING_PRIVATE_KEY = readFileSync(
-      privateKeyPath,
-      "utf8",
-    ).trim();
   }
 }
 

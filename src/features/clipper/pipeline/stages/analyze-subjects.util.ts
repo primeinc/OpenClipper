@@ -11,7 +11,6 @@ import { yieldToMain } from "../../shared/yield-to-main.util";
 import {
   clipperSmartCropDataRelativePath,
   readClipperSmartCropAnalysis,
-  writeClipperAutoFlipInput,
   writeClipperFaceActionBenchmark,
   writeClipperSmartCropAnalysis,
 } from "../../persistence/project-data-files.util";
@@ -240,14 +239,6 @@ export async function runAnalyzeSubjectsStage(
     degradedReason,
     enhancedIdentityFusion: true,
   };
-  if (import.meta.env.DEV || import.meta.env.VITE_CLIPPER_REPLAY_DUMP === "1") {
-    // Lets scripts/replay-autoflip.ts re-run framing offline without a new
-    // multi-minute native analysis. Dev builds and the fast preview build
-    // (`tauri:build:fast`, OPEN_CLIPPER_REPLAY_DUMP=1 via vite.config define)
-    // write it; release builds never do.
-    await writeClipperAutoFlipInput(input.projectId, autoFlipInput).catch((error) =>
-      clipperLog("autoflip replay input not written", { error: String(error) }));
-  }
   const blob = buildAutoFlipTrack(autoFlipInput);
   blob.engine = "winml";
   blob.analyzerVersion = activeSpeakerAnalyzerVersion(session.detectActiveSpeaker);

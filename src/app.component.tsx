@@ -16,7 +16,6 @@ import { OutlinedActionButton } from "./shared/components/buttons/outlined-actio
 import { DesktopAuthBridge } from "./features/authentication/components/desktop-auth-bridge.component";
 import { isTauri } from "./shared/utils/platform.util";
 import { ensureTauriFrontendSession } from "./shared/utils/tauri-native-jobs.util";
-import { AppUpdateInitializer } from "./features/settings/app-update-initializer.component";
 
 const AuthPage = lazy(() =>
   import("./features/authentication/components/auth-page.component").then((m) => ({
@@ -282,12 +281,10 @@ function App() {
       <ChakraProvider value={system}>
         <LocalErrorBoundary>
           <FrontendReadySignal />
-          <AppUpdateInitializer>
             <Toaster />
             <Router basename={isTauri() ? "/" : import.meta.env.BASE_URL.replace(/\/+$/, "") || "/"}>
               <AppContent />
             </Router>
-          </AppUpdateInitializer>
         </LocalErrorBoundary>
       </ChakraProvider>
     </ThemeProvider>

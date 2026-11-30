@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::app::{distribution, protocols, window};
 use crate::invoke_handler;
@@ -22,15 +22,8 @@ pub fn run() {
     }));
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
-    #[cfg(desktop)]
-    let builder = if distribution::is_packaged() {
-        builder
-    } else {
-        builder.plugin(tauri_plugin_updater::Builder::new().build())
-    };
     protocols::register(builder)
         .manage(NativeJobRegistry::default())
-        .manage(crate::commands::app_updates::PendingUpdate(Mutex::new(None)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(invoke_handler!())
