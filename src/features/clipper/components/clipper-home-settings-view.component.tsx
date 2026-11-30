@@ -1,3 +1,4 @@
+import { PrivateUpdateSection } from "./settings/private-update-section.component";
 import { LocalDiagnosticsSection } from "./settings/local-diagnostics-section.component";
 import { Text, VStack } from "@chakra-ui/react";
 import { useTheme } from "../../../theme";
@@ -24,7 +25,7 @@ export function ClipperHomeSettingsView() {
       </VStack>
 
       <LocalDiagnosticsSection />
-      <Text color={theme.text.muted} fontSize="sm">No upstream update channel. Install verified privacy-edition builds manually.</Text>
+      <PrivateUpdateSection />
       <TranscriptionSection variant="flat" />
       <FillMetadataAgentPromptSection />
     </VStack>
