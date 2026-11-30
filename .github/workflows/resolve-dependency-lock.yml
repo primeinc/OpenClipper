@@ -1,4 +1,4 @@
-name: Resolve remaining native security advisories
+name: Validate matching Tauri JavaScript API
 on:
   push:
     branches: [repair/dependency-lock]
@@ -9,43 +9,30 @@ concurrency:
   cancel-in-progress: true
 jobs:
   resolve:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    runs-on: windows-2025
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          tool: cargo-audit@0.23.0
-          fallback: cargo-install
-      - name: Resolve exact security fixes with Cargo
-        shell: bash
-        working-directory: src-tauri
-        run: |
-          set -uo pipefail
-          resolve() {
-            echo "RESOLVE_GROUP=$*"
-            if cargo update "$@"; then echo "RESOLVE_OK=$*"; else echo "RESOLVE_BLOCKED=$*"; fi
-          }
-          resolve -p libsqlite3-sys --precise 0.39.0
-          resolve -p rustls -p rustls-webpki -p webpki-root-certs -p webpki-roots@1.0.8
-          resolve -p url --precise 2.5.9
-          resolve -p tauri-plugin-updater --precise 2.14.1
-          cargo metadata --locked --no-deps --format-version 1 >/dev/null
-      - name: Reachable Windows packages
-        working-directory: src-tauri
-        run: |
-          cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build --prefix none --format '{p}' | sort -u
-      - name: Re-audit exact lock
-        working-directory: src-tauri
-        run: cargo audit --file Cargo.lock --deny warnings
-      - name: Emit Cargo-generated lock for review
+          node-version: "24"
+      - name: Align JavaScript API with the audited Tauri Rust 2.12 minor
+        run: npm install --package-lock-only --ignore-scripts --save-prefix=~ @tauri-apps/api@2.12
+      - run: npm ci --strict-allow-scripts
+      - run: npm audit --audit-level=low
+      - run: npm test
+      - run: npx tsc --noEmit
+      - run: npm run lint -- --max-warnings=0
+      - run: npm run build:tauri
+      - name: Emit package manifests
         if: always()
+        shell: pwsh
         run: |
-          python3 - <<'PY'
-          import pathlib, base64
-          encoded = base64.b64encode(pathlib.Path("src-tauri/Cargo.lock").read_bytes()).decode()
-          for i in range(0,len(encoded),4096):
-              print("CARGO_LOCK_CHUNK:"+encoded[i:i+4096])
-          PY
+          foreach ($file in @("package.json", "package-lock.json")) {
+            $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $file)))
+            for ($i=0; $i -lt $encoded.Length; $i+=4096) {
+              Write-Output ("LOCK_CHUNK:" + $file + ":" + $encoded.Substring($i, [Math]::Min(4096, $encoded.Length-$i)))
+            }
+          }
