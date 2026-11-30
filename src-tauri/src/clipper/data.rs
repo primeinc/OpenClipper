@@ -14,7 +14,7 @@ pub(crate) fn clipper_projects_root(app: &AppHandle) -> Result<PathBuf, String> 
         .path()
         .app_local_data_dir()
         .map_err(|error| format!("Cannot resolve local application data directory: {error}"))?;
-    Ok(local_data.join("projects"))
+    secure_child(&local_data, "projects", true)
 }
 
 pub(crate) fn clipper_project_root(app: &AppHandle, project_id: &str) -> Result<PathBuf, String> {
@@ -23,38 +23,67 @@ pub(crate) fn clipper_project_root(app: &AppHandle, project_id: &str) -> Result<
     {
         return Err("Invalid project id".into());
     }
-    Ok(clipper_projects_root(app)?.join(project_id))
+    secure_child(&clipper_projects_root(app)?, project_id, true)
 }
 
 pub(crate) fn clipper_project_data_dir(
     app: &AppHandle,
     project_id: &str,
 ) -> Result<PathBuf, String> {
-    Ok(clipper_project_root(app, project_id)?.join("data"))
+    secure_child(&clipper_project_root(app, project_id)?, "data", true)
 }
 
 pub(crate) fn clipper_project_exports_dir(
     app: &AppHandle,
     project_id: &str,
 ) -> Result<PathBuf, String> {
-    Ok(clipper_project_data_dir(app, project_id)?.join(CLIPPER_EXPORTS_SUBDIR))
+    secure_child(&clipper_project_data_dir(app, project_id)?, CLIPPER_EXPORTS_SUBDIR, true)
 }
 
+/// Restrict IPC file names to one portable, non-device path component.
 pub(crate) fn validate_export_file_name(file_name: &str) -> Result<(), String> {
-    if file_name.is_empty() {
-        return Err("Export file name is empty.".to_string());
-    }
-    if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
-        return Err(format!("Invalid export file name: {file_name}"));
-    }
-    let path = Path::new(file_name);
-    if path
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(format!("Invalid export file name: {file_name}"));
+    let stem = file_name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.chars().nth(3), Some('1'..='9' | '¹' | '²' | '³')) && stem.chars().count() == 4;
+    if file_name.is_empty() || file_name == "." || file_name == ".." || file_name.len() > 240
+        || file_name.ends_with([' ', '.']) || reserved
+        || file_name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+        || !matches!(Path::new(file_name).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)]) {
+        return Err("Invalid project file name".into());
     }
     Ok(())
+}
+
+/// Existing children must not be links, reparse points, or outside their parent.
+/// Local users retain OS-level control over their own directories.
+fn secure_child(parent: &Path, name: &str, directory: bool) -> Result<PathBuf, String> {
+    validate_export_file_name(name)?;
+    let path = parent.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+                return Err("Project path has an unexpected file type or link".into());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 { return Err("Project path is a reparse point".into()); }
+            }
+            let base = parent.canonicalize().map_err(|e| e.to_string())?;
+            let actual = path.canonicalize().map_err(|e| e.to_string())?;
+            if actual.parent() != Some(base.as_path()) {
+                return Err("Project path escaped its parent".into());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(path)
+}
+
+pub(crate) fn clipper_project_data_file_path(app: &AppHandle, project_id: &str, file_name: &str) -> Result<PathBuf, String> {
+    secure_child(&clipper_project_data_dir(app, project_id)?, file_name, false)
 }
 
 pub(crate) fn clipper_export_file_path(
@@ -62,8 +91,7 @@ pub(crate) fn clipper_export_file_path(
     project_id: &str,
     file_name: &str,
 ) -> Result<PathBuf, String> {
-    validate_export_file_name(file_name)?;
-    Ok(clipper_project_exports_dir(app, project_id)?.join(file_name))
+    secure_child(&clipper_project_exports_dir(app, project_id)?, file_name, false)
 }
 
 pub(crate) fn clipper_export_file_exists(
@@ -106,7 +134,7 @@ pub(crate) async fn extract_segment_to_project_data(
     let dir = clipper_project_data_dir(app, project_id)?;
     tokio::task::spawn_blocking(move || {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let output_path = dir.join(CLIPPER_TRIMMED_SEGMENT_FILE);
+        let output_path = secure_child(&dir, CLIPPER_TRIMMED_SEGMENT_FILE, false)?;
         let partial_path = dir.join(format!(
             "{}.{}.part.mp4",
             CLIPPER_TRIMMED_SEGMENT_FILE,
@@ -126,7 +154,7 @@ pub(crate) async fn extract_segment_to_project_data(
             "clipStart": start_time,
             "clipEnd": end_time,
         });
-        fs::write(dir.join(CLIPPER_TRIM_METADATA_FILE), metadata.to_string())
+        fs::write(secure_child(&dir, CLIPPER_TRIM_METADATA_FILE, false)?, metadata.to_string())
             .map_err(|e| e.to_string())?;
         Ok(output_path.to_string_lossy().to_string())
     })
@@ -187,7 +215,7 @@ pub(crate) fn write_project_data_file_bytes_at(
     validate_export_file_name(file_name)?;
     let dir = clipper_project_data_dir(app, project_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(file_name);
+    let path = secure_child(&dir, file_name, false)?;
     let mut file = open_for_positional_write(&path)?;
     if position == 0 {
         file.set_len(0).map_err(|e| e.to_string())?;
@@ -196,4 +224,27 @@ pub(crate) fn write_project_data_file_bytes_at(
         .map_err(|e| e.to_string())?;
     file.write_all(contents).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+    #[test]
+    fn rejects_path_escape_and_windows_devices() {
+        for name in ["../secret", "C:secret", "C:\\secret", "/etc/passwd", "a/b", "a\\b", "file.txt:stream", "NUL.txt", "COM1.mp4", "LPT9", "CON", "file. ", ".", "..", ""] {
+            assert!(validate_export_file_name(name).is_err(), "{name}");
+        }
+        for name in ["clip-trimmed.mp4", "transcript.json", "source-a.part.mp4", "my clip.mp4", "file..name.json"] {
+            assert!(validate_export_file_name(name).is_ok(), "{name}");
+        }
+    }
+    #[test]
+    fn rejects_wrong_type() {
+        let parent = std::env::temp_dir().join(format!("clipper-privacy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(parent.join("directory")).unwrap();
+        assert!(secure_child(&parent, "directory", false).is_err());
+        assert!(secure_child(&parent, "../escape", false).is_err());
+        assert!(secure_child(&parent, "new.json", false).is_ok());
+        fs::remove_dir_all(parent).unwrap();
+    }
 }

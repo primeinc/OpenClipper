@@ -4,7 +4,6 @@ import { ImagePlus, Trash2 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { OutlinedActionButton } from "../../../../shared/components/buttons/outlined-action-button.component";
 import { ThemedInput } from "../../../../shared/components/ui/themed-input.component";
-import { openExternalUrl } from "../../../../shared/utils/open-external-url.util";
 import { isTauri } from "../../../../shared/utils/platform.util";
 import { useClipperBrandingLogo } from "../../hooks/use-clipper-branding-logo.hook";
 import {
@@ -60,9 +59,7 @@ function HintLink({ href, children }: { href: string; children: string }) {
       textDecoration="underline"
       textUnderlineOffset="2px"
     >
-      <button type="button" onClick={() => void openExternalUrl(href)}>
-        {children}
-      </button>
+      <span>{children} ({href})</span>
     </Text>
   );
 }

@@ -95,6 +95,7 @@ pub async fn local_project_delete(
     id: String,
     owner_id: String,
 ) -> Result<(), String> {
+    crate::privacy::delete_project_permissions(&db.database, &id).await?;
     ProjectRepository::delete(&db.database, &id, &owner_id)
         .await
         .map_err(Into::into)
@@ -119,6 +120,7 @@ pub async fn local_record_put(
     project_id: Option<String>,
     payload: Value,
 ) -> Result<Value, String> {
+    if crate::privacy::is_reserved_namespace(&namespace) { return Err("Privacy grants must be changed through Project privacy".into()); }
     RecordRepository::put(&db.database, namespace, key, project_id, payload)
         .await
         .map_err(Into::into)
@@ -130,6 +132,7 @@ pub async fn local_record_delete(
     namespace: String,
     key: String,
 ) -> Result<(), String> {
+    if crate::privacy::is_reserved_namespace(&namespace) { return Err("Privacy grants must be changed through Project privacy".into()); }
     RecordRepository::delete(&db.database, namespace, key)
         .await
         .map_err(Into::into)

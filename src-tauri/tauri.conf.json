@@ -36,13 +36,12 @@
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Embedder-Policy": "credentialless"
       },
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob: https://grepcut-models.localhost; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src-elem 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' asset: grepcut-media: http://asset.localhost https://asset.localhost http://grepcut-media.localhost https://grepcut-media.localhost blob: data:; connect-src 'self' ipc: asset: grepcut-media: grepcut-models: http://ipc.localhost https://ipc.localhost http://asset.localhost https://asset.localhost http://grepcut-media.localhost https://grepcut-media.localhost http://grepcut-models.localhost https://grepcut-models.localhost https://*.googleapis.com https://* wss://* ws://localhost:* http://localhost:*; img-src 'self' asset: grepcut-media: http://asset.localhost https://asset.localhost http://grepcut-media.localhost https://grepcut-media.localhost blob: data: https://*",
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost https://api.groq.com https://openrouter.ai blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';",
       "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "**"
-        ]
-      }
+        "enable": false,
+        "scope": []
+      },
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ws://localhost:1420 ws://localhost:1421 http://localhost:1420 ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost https://api.groq.com https://openrouter.ai blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';"
     }
   },
   "plugins": {},

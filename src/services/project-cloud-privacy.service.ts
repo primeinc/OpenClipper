@@ -61,6 +61,8 @@ export function setCloudPermission(
     blocked.delete(k);
   } else {
     localStorage.removeItem(k);
+    const engineKey = projectKey(projectId) + "engine";
+    if (localStorage.getItem(engineKey) === provider) localStorage.removeItem(engineKey);
     blocked.delete(k);
   }
 }

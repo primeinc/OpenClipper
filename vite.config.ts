@@ -87,12 +87,6 @@ export default defineConfig(({ mode, command }) => {
   const appPlatform = process.env.VITE_APP_PLATFORM ?? env.VITE_APP_PLATFORM;
   const isTauriBuild = appPlatform === "tauri";
   const omitModelsFromTauriBuild = command === "build" && isTauriBuild;
-  const modelsCdnBase = (
-    env.OPEN_CLIPPER_MODELS_CDN_BASE
-    || env.VITE_OPEN_CLIPPER_MODELS_CDN_BASE
-    || "https://models.openclipper.grepcut.com/v1"
-  ).replace(/\/+$/, "");
-
   return {
     plugins: [
       react(),
@@ -101,10 +95,7 @@ export default defineConfig(({ mode, command }) => {
     ],
     base: isTauriBuild ? "./" : "/",
     define: {
-      __OPEN_CLIPPER_MODELS_CDN_BASE__: JSON.stringify(modelsCdnBase),
       "import.meta.env.VITE_APP_VERSION": JSON.stringify(packageJson.version),
-      // scripts/run-tauri.mjs strips every VITE_* variable from the build
-      // environment, so the developer replay dump flag uses its own name.
     },
     publicDir: omitModelsFromTauriBuild ? false : undefined,
     optimizeDeps: {

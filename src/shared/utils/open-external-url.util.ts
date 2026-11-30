@@ -1,11 +1,6 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { isTauri } from "./platform.util";
-
-/** Opens a URL in the system browser (Tauri) or a new tab (web). */
-export async function openExternalUrl(url: string): Promise<void> {
-  if (isTauri()) {
-    await openUrl(url);
-    return;
-  }
-  window.open(url, "_blank", "noopener,noreferrer");
+/** Remote browser launches are not part of the privacy edition.
+ * Settings display the external destination as text for manual navigation.
+ */
+export async function openExternalUrl(_url: string): Promise<void> {
+  throw new Error("External browser launches are disabled in the privacy edition.");
 }

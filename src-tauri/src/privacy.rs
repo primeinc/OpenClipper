@@ -39,6 +39,14 @@ pub fn require_model_downloads(permit: ModelDownloadPermit) -> Result<(), String
 }
 
 const NAMESPACE: &str = "privacy-project-provider-v1";
+pub fn is_reserved_namespace(namespace: &str) -> bool { namespace == NAMESPACE }
+pub async fn delete_project_permissions(db: &DatabaseConnection, project_id: &str) -> Result<(), String> {
+    for provider in ["mcp", "youtube"] {
+        RecordRepository::delete(db, NAMESPACE.into(), key(project_id, provider)?)
+            .await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

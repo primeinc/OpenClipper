@@ -1,13 +1,9 @@
 import { assertCloudOperation, type CloudOperationPermit } from "./project-cloud-privacy.service";
-import {
-  localRecordDelete,
-  localRecordGet,
-  localRecordPut,
-} from "../shared/persistence/local-database.util";
 
 export type CloudTranscriptionProvider = "groq" | "openrouter";
 
-const NAMESPACE = "transcription-api-keys";
+// Credentials are deliberately never persisted by the privacy edition.
+const keys = new Map<CloudTranscriptionProvider, StoredTranscriptionApiKey>();
 
 interface StoredTranscriptionApiKey {
   apiKey: string;
@@ -47,18 +43,12 @@ export const transcriptionApiKeysService = {
   async getPublic(
     provider: CloudTranscriptionProvider,
   ): Promise<TranscriptionApiKeyPublicView> {
-    const stored = await localRecordGet<StoredTranscriptionApiKey>(
-      NAMESPACE,
-      provider,
-    );
+    const stored = keys.get(provider) ?? null;
     return toPublicView(provider, stored);
   },
 
   async get(provider: CloudTranscriptionProvider): Promise<string | null> {
-    const stored = await localRecordGet<StoredTranscriptionApiKey>(
-      NAMESPACE,
-      provider,
-    );
+    const stored = keys.get(provider) ?? null;
     const apiKey = stored?.apiKey?.trim();
     return apiKey || null;
   },
@@ -75,12 +65,12 @@ export const transcriptionApiKeysService = {
       apiKey: trimmed,
       updatedAt: new Date().toISOString(),
     };
-    await localRecordPut(NAMESPACE, provider, null, payload);
+    keys.set(provider, payload);
     return toPublicView(provider, payload);
   },
 
   async clear(provider: CloudTranscriptionProvider): Promise<void> {
-    await localRecordDelete(NAMESPACE, provider);
+    keys.delete(provider);
   },
 
   async validate(

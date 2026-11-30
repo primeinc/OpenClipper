@@ -26,17 +26,6 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "dialog:default",
-    "opener:allow-reveal-item-in-dir",
-    {
-      "identifier": "opener:allow-open-url",
-      "allow": [
-        {
-          "url": "http://*"
-        },
-        {
-          "url": "https://*"
-        }
-      ]
-    }
+    "opener:allow-reveal-item-in-dir"
   ]
 }

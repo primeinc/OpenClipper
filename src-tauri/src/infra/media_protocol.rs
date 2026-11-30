@@ -1,14 +1,11 @@
 use http_range_header::parse_range_header;
 use serde::Serialize;
 use std::{
-    collections::hash_map::DefaultHasher,
     collections::HashMap,
     fs::File,
-    hash::{Hash, Hasher},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::http::{header, Method, Request, Response, StatusCode};
 
@@ -40,11 +37,12 @@ fn register_canonical(path: &Path) -> Result<RegisteredMediaSource, String> {
         return Err(format!("Media path is not a file: {}", canonical.display()));
     }
 
-    let token = make_token(&canonical)?;
-    registry()
-        .lock()
-        .map_err(|error| error.to_string())?
-        .insert(token.clone(), canonical);
+    // A capability URL is not a hash of a predictable file path. Reuse a random
+    // session capability for the same canonical file.
+    let mut entries = registry().lock().map_err(|error| error.to_string())?;
+    let token = entries.iter().find(|(_, value)| **value == canonical)
+        .map(|(token, _)| token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+    entries.insert(token.clone(), canonical);
 
     Ok(RegisteredMediaSource {
         url: media_url(&token),
@@ -57,6 +55,19 @@ pub fn register_media_source(path: String) -> Result<RegisteredMediaSource, Stri
 }
 
 pub fn media_protocol_handler(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    if origin.as_ref().is_some_and(|o| !o.to_str().is_ok_and(allowed_origin)) {
+        return Response::builder().status(StatusCode::FORBIDDEN).body(Vec::new()).unwrap_or_else(error_response);
+    }
+    let mut response = handle_media_request(request);
+    if let Some(origin) = origin {
+        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response.headers_mut().insert(header::VARY, tauri::http::HeaderValue::from_static("Origin"));
+    }
+    response
+}
+
+fn handle_media_request(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() == Method::OPTIONS {
         return response_builder(StatusCode::NO_CONTENT, "application/octet-stream", 0)
             .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
@@ -80,52 +91,21 @@ pub fn media_protocol_handler(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 }
 
 fn resolve_request_path(request: &Request<Vec<u8>>) -> Result<PathBuf, String> {
-    let mut segments = request
-        .uri()
-        .path()
-        .trim_start_matches('/')
-        .split('/')
-        .filter(|value| !value.is_empty());
-
-    let token = segments
-        .next()
-        .ok_or_else(|| "missing media token".to_string())?;
-
-    let base = registry()
-        .lock()
-        .map_err(|error| error.to_string())?
-        .get(token)
-        .cloned()
-        .ok_or_else(|| "unknown media token".to_string())?;
-
-    // Token plikowy: dodatkowe segmenty ignorujemy (dotychczasowe zachowanie).
-    if base.is_file() {
-        return Ok(base);
+    let token = request.uri().path().trim_start_matches('/');
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid media capability".into());
     }
-
-    // Token katalogowy: dołącz sanityzowane segmenty ścieżki wewnątrz katalogu.
-    let mut path = base;
-    let mut joined = false;
-    for segment in segments {
-        if !is_safe_path_segment(segment) {
-            return Err("invalid media path segment".to_string());
-        }
-        path.push(segment);
-        joined = true;
-    }
-    if !joined {
-        return Err("missing file path for directory token".to_string());
+    let path = registry().lock().map_err(|e| e.to_string())?.get(token).cloned()
+        .ok_or_else(|| "Unknown media capability".to_string())?;
+    if !path.is_file() || std::fs::canonicalize(&path).map_err(|e| e.to_string())? != path {
+        return Err("Media source no longer available".into());
     }
     Ok(path)
 }
 
-pub(crate) fn is_safe_path_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment != "."
-        && segment != ".."
-        && segment
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+fn allowed_origin(origin: &str) -> bool {
+    matches!(origin, "https://tauri.localhost" | "tauri://localhost")
+        || (cfg!(debug_assertions) && origin == "http://localhost:1420")
 }
 
 pub(crate) fn serve_file(request: Request<Vec<u8>>, path: PathBuf) -> Response<Vec<u8>> {
@@ -215,7 +195,6 @@ fn response_builder(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, content_length.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "Accept-Ranges, Content-Length, Content-Range",
@@ -247,22 +226,6 @@ fn parse_range(value: &str, file_len: u64) -> Result<(u64, u64), ()> {
         .map_err(|_| ())?;
     let range = validated.first().ok_or(())?;
     Ok((*range.start(), *range.end()))
-}
-
-fn make_token(path: &Path) -> Result<String, String> {
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    let modified = metadata
-        .modified()
-        .unwrap_or(SystemTime::UNIX_EPOCH)
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-
-    let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
-    metadata.len().hash(&mut hasher);
-    modified.hash(&mut hasher);
-    Ok(format!("{:016x}", hasher.finish()))
 }
 
 fn media_url(token: &str) -> String {
@@ -298,12 +261,6 @@ fn mime_for_path(path: &Path) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
-        // Assety modeli ML serwowane przez grepcut-models: poprawny MIME jest
-        // wymagany do streaming-compile WASM i dynamic import() glue JS.
-        "wasm" => "application/wasm",
-        "js" | "mjs" => "text/javascript",
-        "json" => "application/json",
-        "onnx" | "tflite" | "task" | "bin" | "data" => "application/octet-stream",
         _ => "application/octet-stream",
     }
 }

@@ -1,5 +1,5 @@
 use crate::clipper::data::{
-    clipper_export_file_path, clipper_project_data_dir, clipper_project_exports_dir,
+    clipper_export_file_path, clipper_project_data_dir, clipper_project_data_file_path, clipper_project_exports_dir,
     clipper_project_root, clipper_projects_root, extract_segment_to_project_data,
     validate_export_file_name, write_export_file_bytes_at,
     write_project_data_file_bytes_at,
@@ -55,10 +55,9 @@ pub fn finalize_clipper_project_data_file(app: AppHandle, project_id: String, te
     validate_export_file_name(&temporary_name)?;
     validate_export_file_name(&file_name)?;
     if !temporary_name.contains(".part.") { return Err("Expected a temporary project data file".into()); }
-    let directory = clipper_project_data_dir(&app, &project_id)?;
-    let destination = directory.join(file_name);
+    let destination = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if destination.exists() { return Err("Project data destination already exists".into()); }
-    fs::rename(directory.join(temporary_name), &destination).map_err(|e| e.to_string())?;
+    fs::rename(clipper_project_data_file_path(&app, &project_id, &temporary_name)?, &destination).map_err(|e| e.to_string())?;
     Ok(destination.to_string_lossy().into())
 }
 
@@ -66,7 +65,7 @@ pub fn finalize_clipper_project_data_file(app: AppHandle, project_id: String, te
 pub fn remove_clipper_project_data_partial(app: AppHandle, project_id: String, file_name: String) -> Result<(), String> {
     validate_export_file_name(&file_name)?;
     if !file_name.contains(".part.") { return Err("Only temporary project data files can be discarded".into()); }
-    match fs::remove_file(clipper_project_data_dir(&app, &project_id)?.join(file_name)) {
+    match fs::remove_file(clipper_project_data_file_path(&app, &project_id, &file_name)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -125,7 +124,7 @@ pub async fn read_clipper_project_data_file(
     project_id: String,
     file_name: String,
 ) -> Result<String, String> {
-    let path = clipper_project_data_dir(&app, &project_id)?.join(file_name);
+    let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     tokio::task::spawn_blocking(move || fs::read_to_string(&path).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
@@ -138,7 +137,7 @@ pub fn write_clipper_project_data_file(
     file_name: String,
     contents: String,
 ) -> Result<(), String> {
-    let path = clipper_project_data_dir(&app, &project_id)?.join(&file_name);
+    let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -154,7 +153,7 @@ pub fn write_clipper_project_data_bytes(
 ) -> Result<(), String> {
     let dir = clipper_project_data_dir(&app, &project_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    fs::write(dir.join(file_name), contents).map_err(|e| e.to_string())
+    fs::write(clipper_project_data_file_path(&app, &project_id, &file_name)?, contents).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -172,7 +171,7 @@ pub fn get_clipper_project_data_file_path(
     project_id: String,
     file_name: String,
 ) -> Result<String, String> {
-    let path = clipper_project_data_dir(&app, &project_id)?.join(&file_name);
+    let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if !path.exists() {
         return Err(format!("File not found: {file_name}"));
     }

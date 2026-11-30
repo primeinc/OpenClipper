@@ -136,8 +136,8 @@ export function CloudTranscriptionProviderRow({
           <Text fontSize="xs" color={theme.text.muted}>
             Status:{" "}
             {publicView.isKeyConfigured
-              ? `Key configured (${publicView.keyPreview})`
-              : "No API key saved"}
+              ? `Session key configured (${publicView.keyPreview})`
+              : "No API key for this session"}
           </Text>
           <ThemedInput
             type="password"
@@ -158,9 +158,9 @@ export function CloudTranscriptionProviderRow({
               disabled={!apiKeyInput.trim()}
               whiteSpace="nowrap"
             >
-              Save key
+              Use key for this session
             </OutlinedActionButton>
-            <Text fontSize="xs" color={theme.text.muted}>Test a saved key from Project privacy. Saving a key does not enable cloud access.</Text>
+            <Text fontSize="xs" color={theme.text.muted}>Test a saved key from Project privacy. Keys are held in memory only, never written to disk. They do not enable cloud access.</Text>
             {publicView.isKeyConfigured && (
               <OutlinedActionButton
                 tone="danger"
