@@ -1,7 +1,9 @@
 name: Export regression
 on:
   push:
-    branches: [fix/export-codec-selection]
+    branches: [master]
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,18 +43,23 @@ jobs:
           ffmpeg -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        id: handoff
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
         with:
           name: native-trim-handoff
           path: ${{ runner.temp }}/native-trim-handoff
       - name: Real Windows Edge media regression
         env:
           CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
         run: node scripts/smoke-render.mjs
       - name: Build isolated WebView2 test host
+        id: webview-host
+        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
         shell: pwsh
         run: dotnet build scripts/webview2-smoke/WebView2Smoke.csproj -c Release -o "$env:RUNNER_TEMP/webview2-smoke"
       - name: Real Windows WebView2 media regression
+        if: ${{ !cancelled() && steps.webview-host.outcome == 'success' }}
         shell: pwsh
         env:
           CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
