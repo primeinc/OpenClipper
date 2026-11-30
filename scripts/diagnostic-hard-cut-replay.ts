@@ -18,7 +18,7 @@ const current = compactSmartCropForRuntime(buildAutoFlipTrack(input));
 const before = old.layoutTracks["9-16"];
 const after = current.layoutTracks["9-16"];
 assert.ok(before && after);
-assert.deepEqual(before.samples,actual.layoutTracks["9-16"].samples,"Captured replay must exactly reproduce old packaged camera track");
+assert.deepEqual(JSON.parse(JSON.stringify(before.samples)),actual.layoutTracks["9-16"].samples,"Captured replay must exactly reproduce old packaged camera track");
 function measure(track: ClipperLayoutTrack) {
   const positions = Array.from({length:300},(_,i)=>{
     const t=i/30;
