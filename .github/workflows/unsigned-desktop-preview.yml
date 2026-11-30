@@ -182,10 +182,21 @@ jobs:
           $bin >> $env:GITHUB_PATH
           & $exe[0].FullName -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retrieve pinned upstream frame-reorder media
+        shell: pwsh
+        run: |
+          $avc = Join-Path $env:RUNNER_TEMP 'missing-reorder-metadata-v1.mp4'
+          $vp9 = Join-Path $env:RUNNER_TEMP 'vp9-hidden-frames.mkv'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vanilagy/mediabunny/f767b6f60156cf9395844a7774db2396ccc40348/test/public/missing-reorder-metadata-v1.mp4' -OutFile $avc
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vanilagy/mediabunny/b4f11e6e5308ad50f338aeee91d81bd952e6e1e1/test/public/vp9-hidden-frames.mkv' -OutFile $vp9
+          if ((git hash-object $avc) -ne '71c4d57885045a8d1c1aa17ffdc097b7e6277c8f') { throw 'AVC fixture blob hash mismatch' }
+          if ((git hash-object $vp9) -ne 'b33c365315bc9b2cf77ae169627858ce5fb6c289') { throw 'VP9 fixture blob hash mismatch' }
+          "CLIPPER_UPSTREAM_REORDER_FIXTURE=$avc" >> $env:GITHUB_ENV
+          "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> $env:GITHUB_ENV
       - name: Verify packaged SELECT and EXPORT with independent frame oracle
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture"
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
