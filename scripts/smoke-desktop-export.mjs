@@ -18,6 +18,7 @@ const DETECTOR = process.env.CLIPPER_LEGACY_TRACKING_CACHE ? LEGACY_DETECTOR : "
 const CASES = {
   "native-subject-follow-sar": { vision: true, sar: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-rotation": { vision: true, rotated: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
+  "native-subject-follow-cut": { vision: true, hardCut: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-split-pan": { pan: true, split: true, frameCount: 90, width: 1920, height: 720, formatIds: ["vertical-short"] },
@@ -44,7 +45,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false, seedOldTrim = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false, seedOldTrim = false, hardCut = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -57,7 +58,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     assert.ok(process.env.CLIPPER_SUBJECT_FIXTURE, "Missing pinned person image");
     const pristine = noCtts ? source + ".pristine.mp4" : source;
     const original = sar || rotated ? source + ".canonical.mp4" : pristine;
-    makeMovingSubjectVideo(original, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount);
+    makeMovingSubjectVideo(original, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount, hardCut);
     if (sar || rotated) {
       const coded = rotated ? source + ".coded.mp4" : pristine;
       const encoded=spawnSync("ffmpeg",["-v","error","-y","-i",original,"-vf",sar?"scale=960:720,setsar=4/3":"transpose=clock","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-g","60","-an",coded],{windowsHide:true});
@@ -67,7 +68,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         assert.equal(tagged.status,0,tagged.stderr?.toString());
       }
     }
-    if (!noCtts && !sar && !rotated) verifySubjectFollowOracle(pristine, directory, frameCount);
+    if (!noCtts && !sar && !rotated && !hardCut) verifySubjectFollowOracle(pristine, directory, frameCount);
     if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30;
     start = 0;
@@ -265,7 +266,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
         })()`);
       }
     }
-    if (process.env.CLIPPER_CHECK_PLAYBACK === "1" && (fullPreview || vision)) {
+    if (process.env.CLIPPER_CHECK_PLAYBACK === "1" && (fullPreview || vision) && !hardCut) {
       const selector='[aria-label="TikTok / YouTube Shorts"] canvas';
       const limit=vision?8.5:2.7;
       await poll("Actual playback preview ready",()=>evaluate(`(() => {
@@ -385,7 +386,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
       await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
       let actual, expectedIds, expectedPts;
       if (vision) {
-        actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId);
+        actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId, hardCut ? [150] : []);
       } else if (pan) {
         expectedIds = ids.filter(i => (i+1)/30 > start + rangeOffset && i/30 < end + rangeOffset);
         expectedPts = expectedIds.map(i => Math.max(0, i/30-start-rangeOffset));
