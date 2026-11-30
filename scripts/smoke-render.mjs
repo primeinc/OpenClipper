@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
-import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
+import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo, assertReferenceNegativeControl } from "./frame-order-fixture.mjs";
 
 const temporary = await mkdtemp(join(tmpdir(), "clipper-webcodecs-"));
 const sourceChannels = Number(process.env.SMOKE_CHANNELS || 1);
@@ -77,6 +77,9 @@ try {
   if (upstreamVp9Reference) {
     assert.equal(upstreamVp9Reference.frames.length, 60, "Pinned #642 VP9 fixture frame count");
     assert.ok(Math.abs(upstreamVp9Reference.pts.at(-1) - 1.969) < .002);
+    // Pinned #642 has 33 independently distinguishable luma pictures at 320x180.
+    // Check the source baseline independently; do not relax per-picture or PTS checks.
+    console.log("VP9 source oracle calibration:", JSON.stringify(assertReferenceNegativeControl(upstreamVp9Reference, "Pinned #642", 33)));
   }
   const nativeTrimEncoded = process.env.CLIPPER_NATIVE_TRIM_FIXTURE
     ? (await readFile(process.env.CLIPPER_NATIVE_TRIM_FIXTURE)).toString("base64") : null;
@@ -438,7 +441,7 @@ try {
     delete order.mp4Bytes;
     // Decode the exported MP4 independently, not with the library under test.
     if (order.scenario === "upstream-vp9") {
-      order.reference = assertReferenceVideo(readReferenceVideo(file, 320, 180), upstreamVp9Reference, label);
+      order.reference = assertReferenceVideo(readReferenceVideo(file, 320, 180), upstreamVp9Reference, label, 33);
     } else if (order.scenario === "upstream-avc") {
       order.reference = assertReferenceVideo(readReferenceVideo(file), upstreamReference, label);
     } else {

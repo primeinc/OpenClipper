@@ -125,7 +125,7 @@ function pictureDistance(a, b) {
   for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
   return sum / a.length;
 }
-export function assertReferenceVideo(actual, expected, label) {
+export function assertReferenceVideo(actual, expected, label, minDistinguishable = 40) {
   assert.equal(actual.frames.length, expected.frames.length, `${label}: wrong decoded frame count`);
   assert.equal(actual.pts.length, expected.pts.length);
   let maxError = 0, distinguishable = 0, nearestMatches = 0;
@@ -150,6 +150,27 @@ export function assertReferenceVideo(actual, expected, label) {
         `${label}: frame ${i} matches a different source picture ${alternativeIndex} (${closestAlternative.toFixed(2)} vs ${error.toFixed(2)})`);
     }
   }
-  assert.ok(distinguishable >= 40, `${label}: insufficient independently distinguishable pictures (${distinguishable})`);
+  assert.ok(distinguishable >= minDistinguishable, `${label}: insufficient independently distinguishable pictures (${distinguishable})`);
   return { frames: expected.frames.length, maxLumaMAE: Number(maxError.toFixed(2)), distinguishable, nearestMatches };
+}
+
+/** Check the pinned reference itself, then require the oracle to reject a
+ * future picture substituted at a demonstrably distinguishable source slot. */
+export function assertReferenceNegativeControl(reference, label, expectedDistinguishable) {
+  const normalized = { ...reference, pts: reference.pts.map(t => t - reference.start) };
+  const baseline = assertReferenceVideo(normalized, reference, label + ": source self-check", expectedDistinguishable);
+  assert.equal(baseline.distinguishable, expectedDistinguishable, label + ": pinned source discriminability changed");
+  let slot = -1, future = -1;
+  for (let i = 0; i < reference.frames.length - 1 && slot < 0; i++) {
+    const nearest = Math.min(...reference.frames.map((frame, j) => i === j ? Infinity : pictureDistance(reference.frames[i], frame)));
+    if (nearest < .75) continue;
+    for (let j = reference.frames.length - 1; j > i; j--) {
+      if (pictureDistance(reference.frames[i], reference.frames[j]) >= .75) { slot = i; future = j; break; }
+    }
+  }
+  assert.ok(slot >= 0 && future > slot, label + ": no discriminable future picture for negative control");
+  const wrong = { ...normalized, frames: normalized.frames.slice() };
+  wrong.frames[slot] = reference.frames[future];
+  assert.throws(() => assertReferenceVideo(wrong, reference, label + ": wrong-picture negative control", expectedDistinguishable), /picture mismatch|matches a different source picture/);
+  return { ...baseline, negativeControl: { slot, future } };
 }
