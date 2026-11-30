@@ -59,7 +59,7 @@ async function poll(label, action, timeout = 60000) {
   }
   throw new Error(label + " did not become ready", { cause: last });
 }
-async function evaluate(url, expression) {
+async function command(url, method, params) {
   ws = new WebSocket(url);
   try {
     await new Promise((ok, fail) => {
@@ -74,11 +74,14 @@ async function evaluate(url, expression) {
         if (message.id !== 1) return;
         clearTimeout(timer);
         if (message.error || message.result?.exceptionDetails) fail(new Error(JSON.stringify(message)));
-        else ok(message.result.result.value);
+        else ok(message.result);
       });
-      ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+      ws.send(JSON.stringify({ id: 1, method, params }));
     });
   } finally { ws?.close(); ws = undefined; }
+}
+async function evaluate(url, expression) {
+  return (await command(url, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value;
 }
 try {
   await poll("Native HTTP server", async () => {
@@ -100,7 +103,7 @@ try {
     return false;
   }, 90000);
   if (process.env.CLIPPER_DESKTOP_EXPORT_SMOKE === "1") {
-    const runExport = mode => verifyDesktopExport({ evaluate: expression => evaluate(targetUrl, expression), poll, directory: profile, mode });
+    const runExport = mode => verifyDesktopExport({ evaluate: expression => evaluate(targetUrl, expression), poll, screenshot: async clip => Buffer.from((await command(targetUrl, "Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 }, fromSurface: true, captureBeyondViewport: true })).data, "base64"), directory: profile, mode });
     await runExport("clean");
     for (const mode of (process.env.CLIPPER_DESKTOP_EXPORT_FAULT_MODE || "").split(",").filter(Boolean)) await runExport(mode);
   }
