@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order, repair/native-export-frame-source]
+    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -137,6 +137,17 @@ jobs:
           cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib
           cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib packet_copy_retains_reordered_frames_and_audio_at_range_end -- --ignored --nocapture
           CLIPPER_NATIVE_TRIM_FIXTURE_DIR="$RUNNER_TEMP/native-trim-handoff" cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib export_native_trim_handoff_fixture -- --ignored --nocapture
+      - name: Fetch upstream native decoder regression fixtures
+        shell: bash
+        run: |
+          avc="$RUNNER_TEMP/missing-reorder-metadata-v1.mp4"
+          vp9="$RUNNER_TEMP/vp9-hidden-frames.mkv"
+          curl -fsSL 'https://raw.githubusercontent.com/Vanilagy/mediabunny/f767b6f60156cf9395844a7774db2396ccc40348/test/public/missing-reorder-metadata-v1.mp4' -o "$avc"
+          curl -fsSL 'https://raw.githubusercontent.com/Vanilagy/mediabunny/b4f11e6e5308ad50f338aeee91d81bd952e6e1e1/test/public/vp9-hidden-frames.mkv' -o "$vp9"
+          test "$(git hash-object "$avc")" = 71c4d57885045a8d1c1aa17ffdc097b7e6277c8f
+          test "$(git hash-object "$vp9")" = b33c365315bc9b2cf77ae169627858ce5fb6c289
+          echo "CLIPPER_UPSTREAM_REORDER_FIXTURE=$avc" >> "$GITHUB_ENV"
+          echo "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> "$GITHUB_ENV"
       - name: Test production native export frame source
         shell: bash
         run: |
@@ -174,7 +185,7 @@ jobs:
               }
           }
           EOF
-          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-frames/Cargo.toml" --lib native_export_preserves_every_picture_across_gop_seeks -- --ignored --nocapture
+          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-frames/Cargo.toml" --lib native_export -- --ignored --nocapture
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-trim-handoff

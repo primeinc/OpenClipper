@@ -325,4 +325,41 @@ mod tests {
             assert_eq!(seen, 3);
         }
     }
+
+    #[test]
+    #[ignore = "requires pinned upstream media fixtures and FFmpeg"]
+    fn native_export_matches_upstream_decoded_pictures() {
+        use std::io::Read;
+        use std::process::Stdio;
+        for (var, count) in [("CLIPPER_UPSTREAM_REORDER_FIXTURE", 48usize), ("CLIPPER_UPSTREAM_VP9_FIXTURE", 60usize)] {
+            let path = std::path::PathBuf::from(std::env::var(var).expect("Missing pinned fixture"));
+            let mut oracle = Command::new("ffmpeg")
+                .args(["-v", "error", "-noautorotate", "-i"]).arg(&path)
+                .args(["-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"])
+                .stdout(Stdio::piped()).spawn().unwrap();
+            let mut reference = oracle.stdout.take().unwrap();
+            let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
+                .arg(&path).output().unwrap();
+            assert!(probe.status.success());
+            let pts: Vec<f64> = String::from_utf8(probe.stdout).unwrap().lines()
+                .filter_map(|line| line.split(',').next()?.trim().parse().ok()).collect();
+            assert_eq!(pts.len(), count, "{var}: oracle frame count");
+            let mut seen = 0;
+            decode_export_frames(&path, 0, 0.0, 2.0, &AtomicBool::new(false), |bytes| {
+                assert_eq!(word(&bytes, 1) as usize, seen);
+                assert_eq!(word(&bytes, 6), 1, "expected I420 upstream fixture");
+                assert!((timestamp(&bytes) - pts[seen]).abs() < 0.000001, "{var}: wrong PTS at frame {seen}");
+                let mut expected = vec![0; bytes.len() - HEADER_BYTES];
+                reference.read_exact(&mut expected).unwrap();
+                assert_eq!(&bytes[HEADER_BYTES..], expected.as_slice(), "{var}: wrong decoded pixels at frame {seen}");
+                seen += 1;
+                Ok(())
+            }).unwrap();
+            assert_eq!(seen, count, "{var}: missing/extra picture");
+            let mut extra = [0u8; 1];
+            assert_eq!(reference.read(&mut extra).unwrap(), 0);
+            assert!(oracle.wait().unwrap().success());
+            eprintln!("{var}: {seen} byte-exact decoded pictures and source PTS");
+        }
+    }
 }
