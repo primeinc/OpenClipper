@@ -353,13 +353,12 @@ mod studio_boundary_tests {
         let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-trim-{nonce}")));
         std::fs::create_dir_all(&dir.0).unwrap();
         let source = dir.0.join("source.mp4");
-        let trimmed = dir.0.join("trimmed.mp4");
         let fixture = Command::new("ffmpeg")
             .args([
                 "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-                "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-t", "2.4", "-c:v", "libx264", "-pix_fmt", "yuv420p",
                 "-bf", "3", "-b_strategy", "0", "-g", "36", "-sc_threshold", "0",
                 "-c:a", "aac",
             ])
@@ -370,12 +369,12 @@ mod studio_boundary_tests {
 
         // Compare decoded pixels, not packet counts: B-frames can depend on
         // references presented beyond the range end.
-        let frame_hashes = |path: &Path| -> Vec<String> {
+        let frame_hashes = |path: &Path, start: f64, end: f64| -> Vec<String> {
             let decoded = Command::new("ffmpeg")
                 .args(["-hide_banner", "-loglevel", "error", "-i"])
                 .arg(path)
                 .args([
-                    "-map", "0:v:0", "-vf", "trim=end=0.495", "-an",
+                    "-map", "0:v:0", "-vf", &format!("trim=start={start:.6}:end={end:.6}"), "-an",
                     "-fps_mode", "passthrough", "-f", "framemd5", "-",
                 ])
                 .output()
@@ -388,25 +387,42 @@ mod studio_boundary_tests {
                 .map(|line| line.rsplit(',').next().unwrap().trim().to_owned())
                 .collect()
         };
-        let expected = frame_hashes(&source);
-        assert_eq!(expected.len(), 15, "invalid source fixture");
-        extract_clipper_segment_to_path_blocking(
-            source.to_string_lossy().into_owned(), 0.0, 0.495, &trimmed,
-        ).unwrap();
-        assert_eq!(frame_hashes(&trimmed), expected, "selected video frames were lost or altered");
+        let snapped = snap_to_keyframe_blocking(source.to_string_lossy().into_owned(), 1.31).unwrap();
+        assert!((snapped - 1.2).abs() < 1e-9, "fixture must contain a second keyframe: {snapped}");
 
-        let mut input = ffmpeg::format::input(&trimmed).unwrap();
-        let mut audio_end = 0.0_f64;
-        for (stream, packet) in input.packets() {
-            if stream.parameters().medium() == Type::Audio {
-                let tb = stream.time_base();
-                let timestamp = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
-                let end = (timestamp + packet.duration()) as f64
-                    * tb.numerator() as f64 / tb.denominator() as f64;
-                audio_end = audio_end.max(end);
+        for (index, (start, end, frame_count)) in [
+            (0.0, 0.495, 15),
+            (snapped, 1.695, 15),
+            (snapped, 1.7, 15),
+            (snapped, 2.4, 36),
+        ].into_iter().enumerate() {
+            let trimmed = dir.0.join(format!("trimmed-{index}.mp4"));
+            let expected = frame_hashes(&source, start, end);
+            assert_eq!(expected.len(), frame_count, "invalid fixture for {start}..{end}");
+            extract_clipper_segment_to_path_blocking(
+                source.to_string_lossy().into_owned(), start, end, &trimmed,
+            ).unwrap();
+            assert_eq!(
+                frame_hashes(&trimmed, 0.0, end - start), expected,
+                "selected video frames were lost or altered for {start}..{end}"
+            );
+
+            let mut input = ffmpeg::format::input(&trimmed).unwrap();
+            let mut audio_end = 0.0_f64;
+            for (stream, packet) in input.packets() {
+                if stream.parameters().medium() == Type::Audio {
+                    let tb = stream.time_base();
+                    let timestamp = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
+                    let end = (timestamp + packet.duration()) as f64
+                        * tb.numerator() as f64 / tb.denominator() as f64;
+                    audio_end = audio_end.max(end);
+                }
             }
+            assert!(
+                audio_end >= end - start - 1.0 / 48_000.0,
+                "audio was prematurely truncated for {start}..{end}: {audio_end}"
+            );
         }
-        assert!(audio_end >= 0.495 - 1.0 / 48_000.0, "audio was prematurely truncated: {audio_end}");
     }
 
     #[test]
