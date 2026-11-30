@@ -2,6 +2,7 @@
 pub mod cloud;
 mod credentials;
 pub mod external_links;
+pub mod publish;
 use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
@@ -62,7 +63,7 @@ const NAMESPACE: &str = "privacy-project-provider-v1";
 pub fn is_reserved_namespace(namespace: &str) -> bool { namespace == NAMESPACE }
 pub async fn delete_project_and_permissions(db: &DatabaseConnection, state: &PrivacyState, project_id: &str, owner_id: &str) -> Result<(), String> {
     let mut active = state.0.lock().await;
-    for provider in ["mcp", "youtube", "groq", "openrouter"] {
+    for provider in ["mcp", "youtube", "groq", "openrouter", "youtube-publish", "x-publish"] {
         active.revoke(project_id, provider);
         RecordRepository::delete(db, NAMESPACE.into(), key(project_id, provider)?)
             .await.map_err(|e| e.to_string())?;
@@ -87,7 +88,7 @@ impl Default for ProjectPermission {
 fn key(project_id: &str, provider: &str) -> Result<String, String> {
     if project_id.is_empty() || project_id.len() > 160 ||
         !project_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) ||
-        !matches!(provider, "mcp" | "youtube" | "groq" | "openrouter") {
+        !matches!(provider, "mcp" | "youtube" | "groq" | "openrouter" | "youtube-publish" | "x-publish") {
         return Err("Invalid project or provider".into());
     }
     Ok(format!("{project_id}:{provider}"))
@@ -114,6 +115,7 @@ struct ActivePermissions {
     youtube: HashMap<String, Vec<Weak<AtomicBool>>>,
     cloud: HashMap<String, cloud::Operation>,
     keys: HashMap<String, String>,
+    publishes: HashMap<(String,String), publish::PublishJob>,
 }
 
 impl ActivePermissions {
@@ -125,6 +127,7 @@ impl ActivePermissions {
                 }
             }
         }
+        for job in self.publishes.values() { if job.project_id == project_id && job.provider == provider { job.cancel.cancel(); } }
         self.cloud.retain(|_, op| {
             let remove = op.project_id == project_id && op.provider == provider;
             if remove { op.cancel.cancel(); }
@@ -132,6 +135,7 @@ impl ActivePermissions {
         });
     }
     fn revoke_provider(&mut self, provider: &str) {
+        for job in self.publishes.values() { if job.provider == provider { job.cancel.cancel(); } }
         self.cloud.retain(|_, op| {
             if op.provider == provider { op.cancel.cancel(); false } else { true }
         });
@@ -163,6 +167,8 @@ pub async fn set_project_privacy(
             "groq" => "Groq (api.groq.com): sends selected audio and credentials.",
             "openrouter" => "OpenRouter (openrouter.ai): sends selected audio and credentials.",
             "youtube" => "YouTube and Google video servers: sends a requested video ID and network metadata.",
+            "youtube-publish" => "Google YouTube Data API: sends the selected rendered export, approved metadata and user access token directly to Google.",
+            "x-publish" => "X API: sends the selected rendered export, approved post text and user access token directly to X.",
             "mcp" => "Local MCP clients: can read transcripts and exports, modify clip metadata, and independently share data.",
             _ => return Err("Unknown provider".into()),
         };

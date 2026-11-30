@@ -89,7 +89,7 @@ export const ClipperRenderQueue: React.FC<ClipperRenderQueueProps> = ({
   const showProgressUi = isRendering || hasPendingRenderJobs;
 
   const handleGoToPublish = useCallback(() => {
-    navigate("/clipper?tab=publish");
+    navigate("/clipper?tab=exports");
   }, [navigate]);
 
   const completeDescription = sourceFileName
@@ -139,6 +139,7 @@ export const ClipperRenderQueue: React.FC<ClipperRenderQueueProps> = ({
           title="Render complete"
           description={completeDescription}
           onOpenFolder={onOpenFolder}
+          onGoToExportMap={handleGoToPublish}
         />
         <ClipperExportHistoryList exports={completedExports} projectId={projectId} />
       </VStack>

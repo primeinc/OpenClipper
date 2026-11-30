@@ -19,6 +19,8 @@ macro_rules! invoke_handler {
             crate::privacy::cloud::finish_cloud_operation,
             crate::privacy::cloud::cloud_transcribe_chunk,
             crate::privacy::cloud::cloud_validate_key,
+            crate::privacy::publish::publish_direct_export,
+            crate::privacy::publish::cancel_direct_publish,
             crate::privacy::get_model_downloads_allowed,
             crate::privacy::set_model_downloads_allowed,
             crate::privacy::external_links::get_external_links_allowed,
