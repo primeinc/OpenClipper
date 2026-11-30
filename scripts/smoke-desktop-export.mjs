@@ -2,9 +2,9 @@
 // the persisted MP4 independently. No alternate renderer or encoder test host.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
 
 import { centerAt, splitCentersAt, makePanVideo, assertPan, assertSplitPan } from "./pan-fixture.mjs";
@@ -23,6 +23,7 @@ const CASES = {
   "native-split-pan": { pan: true, split: true, frameCount: 90, width: 1920, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-playback": { pan: true, fullPreview: true, frameCount: 120, width: 1920, height: 720, formatIds: ["vertical-short"] },
+  "native-pan-stale-range": { pan: true, noCtts: true, seedOldTrim: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-no-ctts": { pan: true, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-trim": { pan: true, rangeOffset: 1, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   "native-pan-trim-no-ctts": { pan: true, rangeOffset: 1, noCtts: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
@@ -43,7 +44,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false, split = false, seedOldTrim = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -120,6 +121,18 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   try {
     await invoke("local_project_put", { ownerId: "open-clipper-local-workspace-v1", project });
     await put("clipper-pipeline-steps", id, steps);
+    let sourceDigest, preparedPath;
+    if (seedOldTrim) {
+      const dir = await invoke("ensure_clipper_project_data_dir", { projectId: id });
+      preparedPath = join(dir, "clip-trimmed.mp4");
+      sourceDigest = createHash("sha256").update(await readFile(source)).digest("hex");
+      await copyFile(source, preparedPath);
+      await invoke("write_clipper_project_data_file", { projectId: id, fileName: "trim_metadata.json",
+        contents: JSON.stringify({packetCopyVersion:2,clipStart:0,clipEnd:duration}) });
+      assert.equal(createHash("sha256").update(await readFile(preparedPath)).digest("hex"),sourceDigest);
+    }
+
+
     if (direct || pan || seedStale) {
       // Reopen a completed analysis, as a user would. No vision inference is
       // required for the known full-frame viewport on this synthetic source.
@@ -188,6 +201,18 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     }
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI", mode);
+    if (seedOldTrim) {
+      const meta=JSON.parse(await invoke("read_clipper_project_data_file",{projectId:id,fileName:"trim_metadata.json"}));
+      assert.equal(meta.packetCopyVersion,3,"Existing version-two prepared file was reused");
+      const preparedDigest=createHash("sha256").update(await readFile(preparedPath)).digest("hex");
+      assert.notEqual(preparedDigest,sourceDigest,"Prepared file did not change");
+      assert.equal(createHash("sha256").update(await readFile(source)).digest("hex"),sourceDigest,"Original source file modified");
+      const clock=readReferenceVideo(preparedPath,90,160);
+      assert.equal(clock.pts.length,frameCount);
+      assert.ok(clock.pts.every((t,i)=>Math.abs(t-i/30)<.001),"Upgraded range has incorrect presentation times");
+      console.log("STALE_RANGE_ORACLE",JSON.stringify({mode,metadata:meta,frames:clock.pts.length,sourceDigest,preparedDigest}));
+    }
+
     if (pan && !fullPreview && process.env.CLIPPER_CHECK_PREVIEW === "1") {
       // Real compositor screenshot of the application canvas: no CORS bypass.
       const previewFrames = [], observations = [], frameIds = rangeOffset ? [35,44,53,62,80] : [23,34,45,56,66];
@@ -306,7 +331,9 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
       const errors=observations.map(x=>Math.abs(x.center-.5)).sort((a,b)=>a-b);
       assert.ok(errors[Math.floor(errors.length*.95)]<=(vision?.25:.06),"Playing camera lost subject");
       assert.ok(Math.abs(observations.at(-1).crop[0]-observations[0].crop[0])>(vision?400:350),"Primary preview crop did not move");
-      console.log("PLAYBACK_ORACLE",JSON.stringify({mode,draws:observations.length,first:observations[0],last:observations.at(-1),p95Error:errors[Math.floor(errors.length*.95)]}));
+      const maxJump=Math.max(...observations.slice(1).map((x,i)=>Math.abs(x.center-observations[i].center)));
+      assert.ok(maxJump<=.08,"Uninterrupted playback contains an excessive camera jump");
+      console.log("PLAYBACK_ORACLE",JSON.stringify({mode,draws:observations.length,first:observations[0],last:observations.at(-1),p95Error:errors[Math.floor(errors.length*.95)],maxJump}));
       if(process.env.CLIPPER_DESKTOP_PROOF_DIR){
         await mkdir(process.env.CLIPPER_DESKTOP_PROOF_DIR,{recursive:true});
         await writeFile(join(process.env.CLIPPER_DESKTOP_PROOF_DIR,mode+"-playback.json"),JSON.stringify({mode,...result,observations}));

@@ -206,7 +206,7 @@ jobs:
           CLIPPER_CHECK_PREVIEW: "1"
           CLIPPER_CHECK_PLAYBACK: "1"
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/native-export-proof
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture,native-pan,native-split-pan,native-pan-playback,native-pan-sar,native-pan-no-ctts,native-pan-trim,native-pan-trim-no-ctts,native-subject-follow,native-subject-follow-no-ctts,native-subject-follow-sar,native-subject-follow-rotation"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture,native-pan,native-split-pan,native-pan-playback,native-pan-sar,native-pan-no-ctts,native-pan-stale-range,native-pan-trim,native-pan-trim-no-ctts,native-subject-follow,native-subject-follow-no-ctts,native-subject-follow-sar,native-subject-follow-rotation"
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

@@ -27,9 +27,9 @@ The **Export regression** workflow runs the native tests and the real Edge/WebVi
 The packaged tests exercise the real Select and Export UI, not a replacement renderer. They check:
 
 - numbered source pictures, presentation times, B-frame/monotonic streams, non-aligned ranges, and upstream reorder fixtures;
-- ordinary and anamorphic moving crops, nonzero range origins, repaired composition timing, and both panels of a split layout;
+- ordinary and anamorphic moving crops, nonzero range origins, repaired composition timing, replacement of a version-two prepared file without changing the original, and both panels of a split layout;
 - actual subject detection and tracking with normal, stale-analysis, anamorphic, and rotation-tagged footage;
-- actual playback draw trajectories and preview compositor screenshots;
+- actual playback draw trajectories, inter-draw camera jumps, and preview compositor screenshots;
 - no browser-decoder construction on protected export cases, and retained direct-crop acceleration on eligible geometry.
 
 `scripts/pan-fixture.mjs` independently decodes the picture identity carried by the marker. `scripts/subject-follow-fixture.mjs` checks marker visibility, centering, timestamps and inter-picture jumps; frozen and deliberately jerky negative controls must fail. The live preview probe records completed draws without capturing the viewport during playback, because a compositor capture can resize the window and legitimately trigger the offscreen pause policy.
