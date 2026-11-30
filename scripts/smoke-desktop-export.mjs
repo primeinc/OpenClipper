@@ -181,7 +181,16 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         if (${JSON.stringify(direct || pan)}) {
           globalThis.VideoFrame = new Proxy(NativeFrame, {
             construct(target, args) {
-              if (args[0] instanceof target && args[1]?.visibleRect) state.directCrops++;
+              if (args[0] instanceof target && args[1]?.visibleRect) {
+                state.directCrops++;
+                const frame = args[0], visible = frame.visibleRect;
+                if (${JSON.stringify(Boolean(process.env.CLIPPER_DIAG_SAR_CANVAS))} &&
+                    (!visible || visible.x !== 0 || visible.y !== 0 ||
+                     visible.width !== frame.codedWidth || visible.height !== frame.codedHeight ||
+                     frame.displayWidth !== frame.codedWidth || frame.displayHeight !== frame.codedHeight)) {
+                  throw new Error("Diagnostic: reject direct crop when coordinate spaces differ");
+                }
+              }
               if (args[0] instanceof OffscreenCanvas) state.canvasFrames++;
               return Reflect.construct(target, args);
             },
