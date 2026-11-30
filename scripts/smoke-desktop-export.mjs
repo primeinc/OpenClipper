@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
 
+import { centerAt, makePanVideo, assertPan } from "./pan-fixture.mjs";
+
 const CASES = {
+  "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   clean: {},
   "native-bframes": {},
   "native-monotonic": { bFrames: 0 },
@@ -23,7 +26,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable,
+    fixture, minDistinguishable, pan = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -32,7 +35,12 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const name = "Frame identity desktop acceptance: " + mode;
   const ids = Array.from({ length: frameCount }, (_, i) => i);
   let reference, duration, start, end;
-  if (fixture) {
+  if (pan) {
+    makePanVideo(source, frameCount);
+    duration = frameCount / 30;
+    start = .705;
+    end = duration - .705;
+  } else if (fixture) {
     assert.ok(process.env[fixture], "Missing pinned upstream fixture: " + fixture);
     await copyFile(process.env[fixture], source);
     reference = readReferenceVideo(source, mode === "native-avc-fixture" ? 180 : 320, mode === "native-avc-fixture" ? 320 : 180);
@@ -59,7 +67,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     metadata: { version: 1, stage: "preview", sourceMediaFileId: mediaId, sourceNativePath: source,
       sourceFileName: "numbered." + ext, sourceDuration: duration, sourceWidth: width, sourceHeight: height,
       clipStart: 0, clipEnd: duration, transcribedClipStart: 0, transcribedClipEnd: duration,
-      skipAutoReframing: !direct, clipSourceMode: "manual", activeClipIndex: 0 },
+      skipAutoReframing: !(direct || pan), clipSourceMode: "manual", activeClipIndex: 0 },
     createdAt: now, updatedAt: now, user: null, videos: [], storageLocation: "local", localDirectoryPath: null,
   };
   const invoke = (cmd, args) => evaluate(`window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})`);
@@ -67,13 +75,13 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const stepKeys = ["confirm_range", "transcribe", "analyze_faces", "analyze_subjects", "preview_ready"];
   const steps = stepKeys.map(stepKey => ({ id: randomUUID(), projectId: id, stepKey, status: "completed",
     progress: 1, startedAt: now, completedAt: now, errorMessage: null,
-    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && direct ? { analyzerVersion: "autoflip-v47-stable-split-panels" } : null }));
+    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && (direct || pan) ? { analyzerVersion: "autoflip-v47-stable-split-panels" } : null }));
   const clip = (startSec, endSec) => [{ index: 0, startSec, endSec, segments: [{ orderIndex: 0, startSec, endSec }] }];
   let forbidsBrowser = false;
   try {
     await invoke("local_project_put", { ownerId: "open-clipper-local-workspace-v1", project });
     await put("clipper-pipeline-steps", id, steps);
-    if (direct) {
+    if (direct || pan) {
       // Reopen a completed analysis, as a user would. No vision inference is
       // required for the known full-frame viewport on this synthetic source.
       // The packaged renderer still performs the actual crop and encode.
@@ -92,7 +100,12 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
           renderSchemaVersion: 1, analyzerVersion: "autoflip-v47-stable-split-panels",
           modelId: "clipper-vision-v7-yolox-s-yunet-multiscale", engine: "winml",
           clipStart: 0, clipEnd: duration, cameraSmoothing: "smooth",
-          layoutTracks: { "16-9": { targetAspectRatio: 16 / 9, samples: [
+          layoutTracks: pan ? Object.fromEntries([["16-9", 16/9], ["9-16", 9/16]].map(([aspectId, ratio]) => {
+            const cropWidth = height * ratio;
+            return [aspectId, { targetAspectRatio: ratio, samples: ids.map(i => ({
+              t: i / 30, mode: "single-crop", viewports: [{ x: (centerAt(i) - cropWidth/2)/width, y: 0, width: cropWidth/width, height: 1 }],
+            })) }];
+          })) : { "16-9": { targetAspectRatio: 16 / 9, samples: [
             { t: 0, mode: "single-crop", viewports: [{ x: 0, y: 0, width: 1, height: 1 }] },
             { t: duration, mode: "single-crop", viewports: [{ x: 0, y: 0, width: 1, height: 1 }] },
           ] } },
@@ -120,7 +133,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI", mode);
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
-    if (mode !== "clean") {
+    if (mode !== "clean" && !process.env.CLIPPER_PAN_BASELINE) {
       // The real old negative control lives at b788a6f5. A native export must
       // not construct a browser video decoder at all, including on B-free media.
       await evaluate(`(() => {
@@ -130,7 +143,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
           globalThis.VideoDecoder = NativeDecoder;
           globalThis.VideoFrame = NativeFrame;
         } };
-        if (${JSON.stringify(direct)}) {
+        if (${JSON.stringify(direct || pan)}) {
           globalThis.VideoFrame = new Proxy(NativeFrame, {
             construct(target, args) {
               if (args[0] instanceof target && args[1]?.visibleRect) state.directCrops++;
@@ -164,7 +177,12 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       const destination = join(directory, id + "-" + record.formatId + ".mp4");
       await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
       let actual, expectedIds, expectedPts;
-      if (reference) {
+      if (pan) {
+        expectedIds = ids.filter(i => (i+1)/30 > start && i/30 < end);
+        expectedPts = expectedIds.map(i => Math.max(0, i/30-start));
+        const [w,h] = record.formatId === "youtube" ? [320,180] : [180,320];
+        actual = assertPan(readReferenceVideo(destination,w,h),w,h,expectedIds,expectedPts,mode+" "+record.formatId);
+      } else if (reference) {
         const result = readReferenceVideo(destination, mode === "native-avc-fixture" ? 180 : 320, mode === "native-avc-fixture" ? 320 : 180);
         actual = assertReferenceVideo(result, reference, mode + " " + record.formatId, minDistinguishable);
       } else {
@@ -180,10 +198,10 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         await copyFile(destination, join(output, mode + "-" + record.formatId + ".mp4"));
       }
       console.log("PASS packaged SELECT / EXPORT", mode, record.formatId,
-        reference ? JSON.stringify(actual) : actual.ids.length + " exact pictures and PTS");
+        (reference || pan) ? JSON.stringify(actual) : actual.ids.length + " exact pictures and PTS");
     }
     if (forbidsBrowser) assert.equal(await evaluate("globalThis.__clipperFault.calls"), 0, "Desktop export used browser video decoder");
-    const renderPath = direct ? await evaluate("({ directCrops: globalThis.__clipperFault.directCrops, canvasFrames: globalThis.__clipperFault.canvasFrames })") : null;
+    const renderPath = (direct || (pan && forbidsBrowser)) ? await evaluate("({ directCrops: globalThis.__clipperFault.directCrops, canvasFrames: globalThis.__clipperFault.canvasFrames })") : null;
     if (direct) {
       assert.ok(renderPath.directCrops >= results[0].expectedIds.length, "Direct crop path did not execute for every selected picture");
       assert.equal(renderPath.canvasFrames, 0, "Direct crop unexpectedly constructed canvas-backed pictures");
