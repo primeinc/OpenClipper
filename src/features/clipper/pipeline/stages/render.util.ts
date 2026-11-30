@@ -87,6 +87,7 @@ async function renderFormatToResult(
       formatDef.id,
       input.clipIndex,
       exportedAt,
+      exportId,
     );
     sink = await createClipperExportSink(input.projectId, fileName);
 
