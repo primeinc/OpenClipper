@@ -2,7 +2,7 @@
 // Requires Windows Edge and FFmpeg on PATH. Run: node scripts/smoke-render.mjs
 import { createServer } from "vite";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -40,10 +40,11 @@ try {
   ], { input: raw, windowsHide: true });
   assert.equal(identityFixture.status, 0, identityFixture.stderr?.toString());
   const identityEncoded = (await readFile(identityFile)).toString("base64");
-  server = await createServer({ configFile: resolve("vite.config.ts"), logLevel: "error", server: { port: 0, strictPort: false, host: "127.0.0.1" } });
+  server = await createServer({ configFile: resolve("vite.config.ts"), logLevel: "warn", server: { port: 0, strictPort: false, host: "127.0.0.1", hmr: false }, optimizeDeps: { include: ["mediabunny"] } });
   server.middlewares.use("/__smoke", async (_req, res, next) => {
     try {
-      const html = await server.transformIndexHtml("/__smoke", "<!doctype html><title>Clipper WebCodecs smoke</title>");
+      // No HMR client: a dependency optimization reload must not interrupt an export.
+      const html = "<!doctype html><title>Clipper WebCodecs smoke</title>";
       res.setHeader("Content-Type", "text/html");
       res.end(html);
     } catch (error) { next(error); }
@@ -54,7 +55,10 @@ try {
   browser = spawn(process.env.EDGE_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
     "--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync",
     "--autoplay-policy=no-user-gesture-required", `http://127.0.0.1:${port}/__smoke`,
-  ], { windowsHide: true, stdio: "ignore" });
+  ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  let browserErrors = "";
+  browser.stderr.on("data", chunk => { browserErrors = (browserErrors + chunk.toString()).slice(-16000); });
+  browser.on("exit", (code, signal) => { if (code) console.error("Edge exited", code, signal, browserErrors); });
   let debugPort;
   for (let i = 0; i < 150; i++) {
     try { debugPort = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]); break; } catch { await delay(200); }
@@ -65,7 +69,15 @@ try {
   await new Promise((r, reject) => { socket.addEventListener("open", r, { once: true }); socket.addEventListener("error", reject, { once: true }); });
   let sequence = 0;
   const requests = new Map();
-  socket.addEventListener("message", (event) => { const message = JSON.parse(event.data); const pending = requests.get(message.id); if (pending) { requests.delete(message.id); pending(message); } });
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(event.data);
+    const pending = requests.get(message.id);
+    if (pending) { requests.delete(message.id); pending(message); }
+    if (message.method === "Inspector.targetCrashed") console.error("Edge renderer crashed", browserErrors);
+    if (message.method === "Runtime.consoleAPICalled" && message.params.args[0]?.value === "SMOKE") {
+      console.log("SMOKE", ...message.params.args.slice(1).map(arg => arg.value ?? arg.description));
+    }
+  });
   const cdp = async (method, params = {}) => {
     const id = ++sequence;
     const response = new Promise((r) => requests.set(id, r));
@@ -77,19 +89,23 @@ try {
         timeout = setTimeout(() => reject(new Error(`Timed out: ${method}`)), 120_000);
       })]);
     } finally { clearTimeout(timeout); }
-    if (result.error) throw new Error(JSON.stringify(result.error));
+    if (result.error) throw new Error(JSON.stringify(result.error) + "\n" + browserErrors);
     return result.result;
   };
+  await cdp("Runtime.enable");
+  let pageReady = false;
   for (let i = 0; i < 100; i++) {
     const state = await cdp("Runtime.evaluate", { expression: "location.pathname === '/__smoke' && document.readyState === 'complete'", returnByValue: true });
-    if (state.result.value) break;
+    if (state.result.value) { pageReady = true; break; }
     await delay(100);
   }
+  assert.ok(pageReady, "Smoke page failed to load");
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+    console.log("SMOKE", "loading export modules");
     const { renderClipperFormat } = await import('/src/features/clipper/engine/render/format.util.ts');
     const { DEFAULT_CLIPPER_SETTINGS } = await import('/src/features/clipper/settings/settings.util.ts');
     const { exportAudioConfig } = await import('/src/features/clipper/lib/media/video-frame-effect-audio.util.ts');
-    const { Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output, VideoSampleSink } =
+    const { Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
       await import('/node_modules/.vite/deps/mediabunny.js');
     const bytes = Uint8Array.from(atob(${JSON.stringify(encoded)}), c => c.charCodeAt(0));
     const file = new File([bytes], 'source.mp4', { type: 'video/mp4' });
@@ -110,42 +126,37 @@ try {
     const identityBytes = Uint8Array.from(atob(${JSON.stringify(identityEncoded)}), c => c.charCodeAt(0));
     const identitySource = new File([identityBytes], 'frame-identity.mp4', { type: 'video/mp4' });
     const frameOrders = [];
-    for (const preference of ['no-preference', 'prefer-software']) {
+    for (const [decode, encode] of [['no-preference', 'no-preference'], ['prefer-software', 'no-preference'], ['no-preference', 'prefer-software'], ['prefer-software', 'prefer-software']]) {
+      console.log("SMOKE", "stream export", decode, encode);
       const identitySettings = structuredClone(settings);
-      identitySettings.formats.decodeAcceleration = preference;
-      identitySettings.formats.encodeAcceleration = preference;
+      identitySettings.formats.decodeAcceleration = decode;
+      identitySettings.formats.encodeAcceleration = encode;
       identitySettings.partsOverlay.enabled = false;
       const identityDiagnostics = [];
+      // Exercise the desktop export muxer, including positional writes and finalization.
+      let diskBytes = new Uint8Array();
+      const outputSink = new WritableStream({
+        write({ data, position }) {
+          if (position + data.length > diskBytes.length) {
+            const next = new Uint8Array(position + data.length);
+            next.set(diskBytes);
+            diskBytes = next;
+          }
+          diskBytes.set(data, position);
+        },
+      });
       const identityResult = await renderClipperFormat(identitySource, format, {
         ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: true,
       }, {
         clipWindow: { segments: [{ startSec: 0.105, endSec: 0.495 }, { startSec: 0.705, endSec: 1.095 }] },
+        outputSink,
         onDiagnostics: d => identityDiagnostics.push(d),
       });
-      const identityInput = new Input({ source: new BlobSource(identityResult.blob), formats: ALL_FORMATS });
-      const ids = [];
-      const timestamps = [];
-      try {
-        const track = await identityInput.getPrimaryVideoTrack();
-        const canvas = new OffscreenCanvas(320, 180);
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        for await (const sample of new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' }).samples()) {
-          try {
-            const frame = sample.toVideoFrame();
-            try { ctx.drawImage(frame, 0, 0, 320, 180); } finally { frame.close(); }
-            let id = 0;
-            for (let band = 0; band < 6; band++) {
-              const x = Math.floor((band + 0.5) * 320 / 6);
-              if (ctx.getImageData(x, 90, 1, 1).data[0] > 128) id |= 1 << band;
-            }
-            ids.push(id);
-            timestamps.push(sample.timestamp);
-          } finally { sample.close(); }
-        }
-      } finally { identityInput.dispose(); }
-      frameOrders.push({ preference, ids, timestamps,
+      if (identityResult.kind !== 'disk-encoded') throw new Error('Stream export did not finalize');
+      frameOrders.push({ decode, encode, mp4Bytes: Array.from(diskBytes),
         codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences });
     }
+    console.log("SMOKE", "memory export and audio checks");
     const diagnostics = [];
     const result = await renderClipperFormat(file, format, context, {
       clipWindow: { segments: [{ startSec: 0.1, endSec: 0.5 }, { startSec: 0.7, endSec: 1.1 }] },
@@ -203,12 +214,40 @@ try {
   assert.ok(Math.abs(value.duration - 0.8) < 0.08, `Incorrect stitched duration: ${value.duration}`);
   assert.deepEqual(value.sampleSizes, ["1280x720"]);
   const expectedIds = [...Array.from({ length: 12 }, (_, i) => i + 3), ...Array.from({ length: 12 }, (_, i) => i + 21)];
-  for (const order of value.frameOrders) {
-    assert.deepEqual(order.ids, expectedIds, `Wrong, missing, repeated, or reordered frame: ${order.preference}`);
-    assert.ok(order.timestamps.every((t, i) => i === 0 || t > order.timestamps[i - 1]), `Non-increasing timestamps: ${order.preference}`);
-    assert.equal(order.codecPreferences?.decode, order.preference);
-    assert.equal(order.codecPreferences?.requestedEncode, order.preference);
-    if (order.preference === "prefer-software") assert.equal(order.codecPreferences?.selectedEncode, "prefer-software");
+  for (const [index, order] of value.frameOrders.entries()) {
+    const label = `${order.decode}/${order.encode}`;
+    const file = join(temporary, `identity-export-${index}.mp4`);
+    await writeFile(file, Buffer.from(order.mp4Bytes));
+    delete order.mp4Bytes;
+    // Decode the exported MP4 independently, not with the library under test.
+    const decoded = spawnSync("ffmpeg", [
+      "-hide_banner", "-loglevel", "error", "-i", file, "-map", "0:v:0",
+      "-vf", "scale=320:180", "-f", "rawvideo", "-pix_fmt", "rgb24", "-fps_mode", "passthrough", "pipe:1",
+    ], { maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    assert.equal(decoded.status, 0, decoded.error?.message ?? decoded.stderr?.toString());
+    const frameSize = 320 * 180 * 3;
+    assert.equal(decoded.stdout.length % frameSize, 0, "Incomplete decoded video frame");
+    order.ids = [];
+    for (let offset = 0; offset < decoded.stdout.length; offset += frameSize) {
+      let id = 0;
+      for (let band = 0; band < 6; band++) {
+        const x = Math.floor((band + 0.5) * 320 / 6);
+        if (decoded.stdout[offset + (90 * 320 + x) * 3] > 128) id |= 1 << band;
+      }
+      order.ids.push(id);
+    }
+    assert.deepEqual(order.ids, expectedIds, `Wrong, missing, repeated, or reordered frame: ${label}`);
+    const probe = spawnSync("ffprobe", [
+      "-v", "error", "-select_streams", "v:0", "-show_frames",
+      "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", file,
+    ], { encoding: "utf8", windowsHide: true });
+    assert.equal(probe.status, 0, probe.error?.message ?? probe.stderr);
+    order.timestamps = JSON.parse(probe.stdout).frames.map(frame => Number(frame.best_effort_timestamp_time));
+    assert.equal(order.timestamps.length, expectedIds.length, label);
+    assert.ok(order.timestamps.every((t, i) => Number.isFinite(t) && (i === 0 || t > order.timestamps[i - 1])), `Non-increasing timestamps: ${label}`);
+    assert.equal(order.codecPreferences?.decode, order.decode);
+    assert.equal(order.codecPreferences?.requestedEncode, order.encode);
+    if (order.encode === "prefer-software") assert.equal(order.codecPreferences?.selectedEncode, "prefer-software");
   }
   assert.equal(value.cancelled, true, "Render did not cancel cleanly");
   assert.equal(value.framesEncoded, 48_000 * 5 + 1025, "Audio samples were lost while splitting");
