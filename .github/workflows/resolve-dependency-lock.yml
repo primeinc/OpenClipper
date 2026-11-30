@@ -1,4 +1,4 @@
-name: Validate matching Tauri JavaScript API
+name: Verify audited frontend and warning-free bundling
 on:
   push:
     branches: [repair/dependency-lock]
@@ -8,7 +8,7 @@ concurrency:
   group: resolve-openclipper-lock
   cancel-in-progress: true
 jobs:
-  resolve:
+  verify:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -18,21 +18,18 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: "24"
-      - name: Align JavaScript API with the audited Tauri Rust 2.12 minor
-        run: npm install --package-lock-only --ignore-scripts --save-prefix=~ @tauri-apps/api@2.12
+          cache: npm
+          cache-dependency-path: package-lock.json
       - run: npm ci --strict-allow-scripts
       - run: npm audit --audit-level=low
       - run: npm test
       - run: npx tsc --noEmit
       - run: npm run lint -- --max-warnings=0
-      - run: npm run build:tauri
-      - name: Emit package manifests
-        if: always()
+      - name: Build the exact desktop frontend
         shell: pwsh
         run: |
-          foreach ($file in @("package.json", "package-lock.json")) {
-            $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $file)))
-            for ($i=0; $i -lt $encoded.Length; $i+=4096) {
-              Write-Output ("LOCK_CHUNK:" + $file + ":" + $encoded.Substring($i, [Math]::Min(4096, $encoded.Length-$i)))
-            }
+          npm run build:tauri 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/vite-build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Path "$env:RUNNER_TEMP/vite-build.log" -Pattern '(!)', 'Warning:', 'warn -' -SimpleMatch -Quiet) {
+            throw "Frontend build emitted a warning"
           }

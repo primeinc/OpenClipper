@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { toaster } from "../shared/components/ui/toaster.component";
 import { isTauri } from "../shared/utils/platform.util";
 
@@ -84,8 +85,6 @@ const getAppMetadata = async (): Promise<{
   currentVersion: string;
   appUpdaterEnabled: boolean;
 }> => {
-  const { invoke } = await import("@tauri-apps/api/core");
-
   const [appName, currentVersion, appUpdaterEnabled] = await Promise.all([
     invoke<string>("get_app_name"),
     invoke<string>("get_app_version"),
@@ -171,10 +170,7 @@ export const useAppUpdateStore = create<AppUpdateStore>((set, get) => ({
     });
 
     try {
-      const [{ invoke }, appMetadata] = await Promise.all([
-        import("@tauri-apps/api/core"),
-        get().currentVersion ? Promise.resolve(null) : getAppMetadata(),
-      ]);
+      const appMetadata = get().currentVersion ? null : await getAppMetadata();
 
       if (appMetadata) {
         set(appMetadata);
@@ -266,10 +262,6 @@ export const useAppUpdateStore = create<AppUpdateStore>((set, get) => ({
     });
 
     try {
-      const [{ Channel, invoke }] = await Promise.all([
-        import("@tauri-apps/api/core"),
-      ]);
-
       const channel = new Channel<DownloadEvent>((event) => {
         switch (event.event) {
           case "Started":

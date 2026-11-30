@@ -40,6 +40,21 @@ function crossOriginPolicyPlugin() {
   };
 }
 
+function strictBundleSizePlugin(): Plugin {
+  return {
+    name: "strict-bundle-size",
+    apply: "build",
+    enforce: "post",
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type === "chunk" && Buffer.byteLength(output.code, "utf8") > 500_000) {
+          this.error(`Oversized JavaScript chunk: ${output.fileName} (${Buffer.byteLength(output.code, "utf8")} bytes)`);
+        }
+      }
+    },
+  };
+}
+
 function tauriPublicAssetsPlugin(): Plugin {
   const emitDirectory = (
     pluginContext: PluginContext,
@@ -88,7 +103,8 @@ function vendorChunk(id: string): string | undefined {
   const module = id.replaceAll("\\", "/");
   if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(module)) return "react-runtime";
   if (/\/node_modules\/(?:framer-motion|motion-dom|motion-utils)\//.test(module)) return "motion";
-  if (/\/node_modules\/(?:@chakra-ui|@ark-ui|@zag-js|@emotion)\//.test(module)) return "ui-system";
+  if (/\/node_modules\/(?:@zag-js|@floating-ui)\//.test(module)) return "ui-primitives";
+  if (/\/node_modules\/(?:@chakra-ui|@ark-ui|@emotion)\//.test(module)) return "ui-system";
   if (module.includes("/node_modules/zod/")) return "validation";
   if (/\/node_modules\/mediabunny\/dist\/modules\/src\/(?:sample|codec-data|source|target|reader|writer)\.js$/.test(module)) {
     return "media-primitives";
@@ -117,6 +133,7 @@ export default defineConfig(({ mode, command }) => {
     plugins: [
       react(),
       crossOriginPolicyPlugin(),
+      strictBundleSizePlugin(),
       ...(omitModelsFromTauriBuild ? [tauriPublicAssetsPlugin()] : []),
       ...(uploadSourceMaps ? [sentryVitePlugin({
         org: "01starling", project: "javascript-react-d0", authToken: env.SENTRY_AUTH_TOKEN,
