@@ -7,12 +7,14 @@ interface ClipperExportsScreenHeaderProps {
   title: string;
   description: string;
   onOpenFolder: () => void;
+  onGoToExportMap: () => void;
 }
 
 export function ClipperExportsScreenHeader({
   title,
   description,
   onOpenFolder,
+  onGoToExportMap,
 }: ClipperExportsScreenHeaderProps) {
   const { theme, outlineButton } = useClipperUi();
 
@@ -23,6 +25,7 @@ export function ClipperExportsScreenHeader({
           {title}
         </Text>
         <HStack gap={2} flexWrap="wrap">
+          <Button size="sm" borderRadius="xl" {...outlineButton} onClick={onGoToExportMap}>Export map</Button>
           <Button
             size="sm"
             borderRadius="xl"

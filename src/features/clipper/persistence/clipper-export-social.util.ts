@@ -1,3 +1,6 @@
+import type { ClipperExportMapItem } from "./clipper-export-db-api.util";
+import { areMapTargetsPublished } from "../shared/clipper-map-publish.util";
+export type ExportNodeStatus = "incomplete" | "ready" | "published" | "manual";
 import type { ClipperFormatResult } from "../shared/state.util";
 
 
@@ -25,6 +28,27 @@ export function socialFieldsFromResult(result: ClipperFormatResult): ExportSocia
 export function countMissingSocialFields(result: ClipperFormatResult): number {
   const fields = socialFieldsFromResult(result);
   return Object.values(fields).filter((value) => !value?.trim()).length;
+}
+
+export function getExportNodeStatus(
+  item: Pick<ClipperExportMapItem, "missingFields" | "formatId" | "publishes">,
+): ExportNodeStatus {
+  if (areMapTargetsPublished(item)) return "published";
+  if (item.missingFields.length > 0) return "incomplete";
+  return "ready";
+}
+
+export function getExportNodeStatusLabel(status: ExportNodeStatus): string {
+  switch (status) {
+    case "incomplete":
+      return " · Missing metadata";
+    case "ready":
+      return " · Metadata complete";
+    case "published":
+      return " · Published";
+    case "manual":
+      return " · Local export";
+  }
 }
 
 /** Human-readable labels for empty title / description / hashtags on a publish-map export. */

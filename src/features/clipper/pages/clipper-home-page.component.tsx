@@ -1,3 +1,4 @@
+import { ClipperPublishView } from "../components/clipper-publish-view.component";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -63,7 +64,7 @@ export function ClipperHomePage() {
     if (
       requested !== "settings" &&
       requested !== "mcp" &&
-      requested !== "owners"
+      requested !== "owners" && requested !== "exports"
     ) {
       return;
     }
@@ -123,6 +124,8 @@ export function ClipperHomePage() {
       >
         {activeTab === "settings" ? (
           <ClipperHomeSettingsView />
+        ) : activeTab === "exports" ? (
+          <ClipperPublishView />
         ) : activeTab === "mcp" ? (
           <ClipperHomeMcpView />
         ) : activeTab === "owners" ? (

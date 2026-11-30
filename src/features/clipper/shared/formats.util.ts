@@ -1,5 +1,6 @@
 import { aspectRatioFromId, evenInt } from "../lib/media/video-draw.util";
 import { CLIPPER_CARD_BADGE_INSET } from "../components/clipper-platform-icon.component";
+export type SocialPublishablePlatform = "youtube" | "x" | "tiktok" | "instagram" | "threads" | "facebook";
 
 export type ClipperPlatform =
   | "instagram"
@@ -19,6 +20,8 @@ export interface ClipperFormatDef {
   platform: ClipperPlatform;
   /** Platforms shown on the format badge (dual-icon when length > 1). */
   badgePlatforms?: ClipperPlatform[];
+  /** Publish targets for this export; when omitted, derived from `platform`. */
+  publishTargets?: SocialPublishablePlatform[];
   label: string;
   aspectId: ClipperAspectPresetId;
   /** Default framing for this format. */
@@ -35,6 +38,7 @@ export const CLIPPER_FORMAT_DEFS: ClipperFormatDef[] = [
     id: "youtube",
     platform: "youtube",
     badgePlatforms: ["youtube"],
+    publishTargets: ["youtube", "facebook"],
     label: "YouTube",
     aspectId: "16-9",
     mode: "crop",
@@ -45,6 +49,7 @@ export const CLIPPER_FORMAT_DEFS: ClipperFormatDef[] = [
     id: "instagram",
     platform: "instagram",
     badgePlatforms: ["instagram"],
+    publishTargets: ["instagram"],
     label: "Instagram",
     aspectId: "1-1",
     mode: "crop",
@@ -55,6 +60,7 @@ export const CLIPPER_FORMAT_DEFS: ClipperFormatDef[] = [
     id: "vertical-short",
     platform: "tiktok",
     badgePlatforms: ["tiktok", "youtube-shorts"],
+    publishTargets: ["tiktok", "youtube"],
     label: "TikTok / YouTube Shorts",
     aspectId: "9-16",
     mode: "crop",
@@ -65,6 +71,7 @@ export const CLIPPER_FORMAT_DEFS: ClipperFormatDef[] = [
     id: "vertical-reels",
     platform: "instagram",
     badgePlatforms: ["instagram", "threads", "facebook"],
+    publishTargets: ["instagram", "threads", "facebook"],
     label: "Reels",
     aspectId: "9-16",
     mode: "crop",
@@ -75,6 +82,7 @@ export const CLIPPER_FORMAT_DEFS: ClipperFormatDef[] = [
     id: "instagram-portrait",
     platform: "instagram",
     badgePlatforms: ["instagram", "facebook"],
+    publishTargets: ["instagram", "facebook"],
     label: "Meta Portrait",
     aspectId: "4-5",
     mode: "crop",
@@ -85,6 +93,7 @@ export const CLIPPER_FORMAT_DEFS: ClipperFormatDef[] = [
     id: "twitter",
     platform: "twitter",
     badgePlatforms: ["twitter"],
+    publishTargets: ["x"],
     label: "X / Twitter",
     aspectId: "16-9",
     mode: "crop",
@@ -128,6 +137,32 @@ export function getDefaultEnabledFormatIds(): string[] {
 export function getClipperFormatDef(id: string): ClipperFormatDef | undefined {
   const canonical = normalizeLegacyFormatId(id);
   return CLIPPER_FORMAT_DEFS.find((f) => f.id === canonical);
+}
+
+/** Publish targets for a format (canonical or legacy id). */
+export function getPublishTargetsForFormat(formatId: string): SocialPublishablePlatform[] {
+  const def = getClipperFormatDef(formatId);
+  if (!def) return [];
+  if (def.publishTargets?.length) return def.publishTargets;
+  // Fallback for defs without explicit targets
+  switch (def.platform) {
+    case "twitter":
+      return ["x"];
+    case "youtube-shorts":
+      return ["youtube"];
+    case "threads":
+      return ["threads"];
+    case "facebook":
+      return ["facebook"];
+    case "instagram":
+      return ["instagram"];
+    case "tiktok":
+      return ["tiktok"];
+    case "youtube":
+      return ["youtube"];
+    default:
+      return [];
+  }
 }
 
 export function getBadgePlatformsForFormat(formatId: string): ClipperPlatform[] {

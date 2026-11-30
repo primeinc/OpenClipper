@@ -3,11 +3,12 @@ import { Flex } from "@chakra-ui/react";
 import { clipperTheme } from "../shared/theme.util";
 import { useClipperUi } from "../shared/use-clipper-ui.hook";
 
-export type ClipperHomeTab = "projects" | "owners" | "settings" | "mcp";
+export type ClipperHomeTab = "projects" | "owners" | "exports" | "settings" | "mcp";
 
 const OPTIONS: Array<{ value: ClipperHomeTab; label: string }> = [
   { value: "projects", label: "Projects" },
   { value: "owners", label: "Owners" },
+  { value: "exports", label: "Export map" },
   { value: "settings", label: "Settings" },
   { value: "mcp", label: "MCP" },
 ];

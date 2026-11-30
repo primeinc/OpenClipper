@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import React, { useCallback, useEffect } from "react";
 import { VStack } from "@chakra-ui/react";
 import type { ClipperFormatResult } from "../shared/state.util";
@@ -18,6 +19,7 @@ export const ClipperExportsView: React.FC<ClipperExportsViewProps> = ({
   projectId,
   onRefreshHistory,
 }) => {
+  const navigate = useNavigate();
   const totalExports = exportHistory.length;
 
   useEffect(() => {
@@ -38,6 +40,7 @@ export const ClipperExportsView: React.FC<ClipperExportsViewProps> = ({
         title="Exports"
         description={description}
         onOpenFolder={() => void handleOpenFolder()}
+        onGoToExportMap={() => navigate("/clipper?tab=exports")}
       />
 
       <ClipperExportHistoryList exports={exportHistory} projectId={projectId} />
