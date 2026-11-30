@@ -60,16 +60,19 @@ export function proposalScore(viewports: NormalizedBox[], required: ImportanceRe
 }
 
 export function precedingIndex<T extends { time: number }>(items: T[], time: number): number {
-  if (!items.length || time <= items[0]!.time) return 0;
-  if (items.length === 1 || time >= items.at(-1)!.time) return items.length - 1;
+  // The crop timeline is in rounded microseconds, while sparse evidence may
+  // differ by a floating-point rounding error. Do not select the old shot.
+  const boundary = time + EPSILON;
+  if (!items.length || boundary <= items[0]!.time) return 0;
+  if (items.length === 1 || boundary >= items.at(-1)!.time) return items.length - 1;
   let low = 1;
   let high = items.length - 1;
   while (low < high) {
     const middle = low + Math.floor((high - low) / 2);
-    if (items[middle]!.time <= time) low = middle + 1;
+    if (items[middle]!.time <= boundary) low = middle + 1;
     else high = middle;
   }
-  return items[low]!.time <= time ? low : low - 1;
+  return items[low]!.time <= boundary ? low : low - 1;
 }
 
 export function interpolateBox(a: NormalizedBox, b: NormalizedBox, factor: number): NormalizedBox {

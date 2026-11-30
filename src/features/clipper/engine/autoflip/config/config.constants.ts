@@ -2,14 +2,15 @@
 // clamped to the active picture, held layouts dropped when they show nobody,
 // adaptive shot cuts and burned-in band removal. Older blobs are re-analysed.
 // v48: vision samples use the same decoded-picture presentation clock as export.
-export const AUTOFLIP_ANALYZER_VERSION = "autoflip-v48-presentation-clock";
+// v49: exact shot-boundary evidence; never borrow detections across a cut.
+export const AUTOFLIP_ANALYZER_VERSION = "autoflip-v49-scene-boundary";
 /**
  * Analyzer version for a session. ASD v46: offline speaker turns additionally
  * drive the conversation layout planner (fixed per-person panels, speaker on
  * top); footage outside detected conversations follows the regular path.
  */
 export function activeSpeakerAnalyzerVersion(enabled = false): string {
-  return enabled ? "autoflip-v48-presentation-clock-asd" : AUTOFLIP_ANALYZER_VERSION;
+  return enabled ? "autoflip-v49-scene-boundary-asd" : AUTOFLIP_ANALYZER_VERSION;
 }
 /**
  * Speaker-turn segmentation (offline Viterbi over Light-ASD probabilities).

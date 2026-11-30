@@ -260,21 +260,38 @@ function nearest<T extends { time: number }>(items: T[], time: number, maxDelta:
 export function buildSalientKeyframes(input: BuildSalientKeyframesInput): KeyFrameSalientInput[] {
   const interval = input.keyframeIntervalSec ?? AUTOFLIP_KEYFRAME_INTERVAL_SEC;
   const smoothedDetections = smoothPoseSamples(input.detections, input.sceneCuts);
-  const boundaries = [input.clipStart, ...input.sceneCuts.filter((cut) => cut > input.clipStart && cut < input.clipEnd), input.clipEnd].sort((a, b) => a - b);
-  const preferTorsoByScene = boundaries.slice(0, -1).map((start, index) => {
-    const end = boundaries[index + 1]!;
-    const poseFrames = smoothedDetections.filter((sample) => sample.time >= start - 1e-9 && sample.time <= end + 1e-9 && (sample.poseSubjects?.length ?? 0) > 0);
+  const epsilon = 1e-9;
+  const cuts = [...new Set(input.sceneCuts.filter((cut) => cut > input.clipStart + epsilon && cut < input.clipEnd - epsilon))].sort((a, b) => a - b);
+  const boundaries = [input.clipStart, ...cuts, input.clipEnd];
+  const sceneIndexAt = (time: number): number => {
+    const next = boundaries.findIndex((boundary) => boundary > time + epsilon);
+    return next < 0 ? boundaries.length - 2 : Math.max(0, next - 1);
+  };
+  const sceneDetections: SubjectDetectionSample[][] = boundaries.slice(0, -1).map(() => []);
+  for (const sample of smoothedDetections) {
+    if (sample.time >= input.clipStart - epsilon && sample.time <= input.clipEnd + epsilon) {
+      sceneDetections[sceneIndexAt(sample.time)]!.push(sample);
+    }
+  }
+  const preferTorsoByScene = sceneDetections.map((detections) => {
+    const poseFrames = detections.filter((sample) => (sample.poseSubjects?.length ?? 0) > 0);
     if (!poseFrames.length) return false;
     const headFrames = poseFrames.filter((sample) => sample.poseSubjects!.some((pose) => pose.headBox != null));
     return headFrames.length / poseFrames.length < POSE_HEAD_COVERAGE_THRESHOLD;
   });
+  // Include the exact first picture of each new shot, even if it falls
+  // between regular keyframes. Do not accumulate floating-point clock drift.
+  const times = [...cuts];
+  for (let index = 0; ; index++) {
+    const time = input.clipStart + index * interval;
+    if (time > input.clipEnd + epsilon) break;
+    if (!cuts.some((cut) => Math.abs(cut - time) <= epsilon)) times.push(time);
+  }
+  times.sort((a, b) => a - b);
   const keyframes: KeyFrameSalientInput[] = [];
-  for (let time = input.clipStart; time <= input.clipEnd + 1e-9; time += interval) {
-    const detectionSample = nearest(smoothedDetections, time, Math.max(interval / 2, MAX_KEYFRAME_SAMPLE_DELTA_SEC));
-    const nextBoundaryIndex = boundaries.findIndex((boundary) => boundary > time + 1e-9);
-    const sceneIndex = nextBoundaryIndex < 0
-      ? preferTorsoByScene.length - 1
-      : Math.max(0, Math.min(preferTorsoByScene.length - 1, nextBoundaryIndex - 1));
+  for (const time of times) {
+    const sceneIndex = sceneIndexAt(time);
+    const detectionSample = nearest(sceneDetections[sceneIndex]!, time, Math.max(interval / 2, MAX_KEYFRAME_SAMPLE_DELTA_SEC));
     const faces = detectionSample?.autoflipFaces ?? [];
     const verifiedCanonicalIds = new Set((detectionSample?.canonicalPersons ?? [])
       .filter((person) => !person.identityAmbiguous && (person.sources.includes("face") || person.sources.includes("pose")))
@@ -285,7 +302,7 @@ export function buildSalientKeyframes(input: BuildSalientKeyframesInput): KeyFra
       ...poseRegions(detectionSample?.poseSubjects ?? [], faces, preferTorsoByScene[sceneIndex] ?? false),
       ...syntheticHeadRegions(detectionSample?.detections ?? [], faces, verifiedCanonicalIds),
     ];
-    const isShotChange = input.sceneCuts.some((cut) => Math.abs(cut - time) <= interval * 0.6);
+    const isShotChange = cuts.some((cut) => Math.abs(cut - time) <= epsilon);
     keyframes.push({ time, regions, isShotChange });
   }
   return keyframes;
