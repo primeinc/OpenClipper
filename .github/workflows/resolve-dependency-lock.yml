@@ -1,4 +1,4 @@
-name: Resolve audited dependency lock
+name: Measure resolved frontend bundles
 on:
   push:
     branches: [repair/dependency-lock]
@@ -8,7 +8,7 @@ concurrency:
   group: resolve-openclipper-lock
   cancel-in-progress: true
 jobs:
-  resolve:
+  inspect:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -17,24 +17,17 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '24'
-      - name: Resolve the required major security updates
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --strict-allow-scripts
+      - run: npm audit --audit-level=low
+      - name: Inspect actual rendered module composition
+        env:
+          VITE_APP_PLATFORM: tauri
+        run: node scripts/measure-build.mjs
+      - name: Check Zod and Vitest upgrades
         run: |
-          npm pkg set dependencies.zod=4.6.7 devDependencies.vitest=5.1.2
-          npm install --package-lock-only --ignore-scripts
-      - name: Resolve remaining compatible audited updates
-        run: npm audit fix --package-lock-only --ignore-scripts
-      - name: Inspect resolved tree
-        if: always()
-        run: |
-          npm audit --json
-      - name: Return the exact npm-generated manifests for review
-        if: always()
-        run: |
-          node --input-type=module -e 'import {readFileSync} from "node:fs"; for(const file of ["package.json","package-lock.json"]) {const encoded=readFileSync(file).toString("base64");for(let i=0;i<encoded.length;i+=4096) console.log("MANIFEST:"+file+":"+encoded.slice(i,i+4096));}'
-      - name: Validate locked install and tests
-        run: |
-          npm ci
           npm test
           npx tsc --noEmit
           npm run lint -- --max-warnings=0
