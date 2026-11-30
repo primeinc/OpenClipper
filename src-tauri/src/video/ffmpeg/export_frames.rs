@@ -635,6 +635,90 @@ mod tests {
             }).unwrap();
             assert_eq!(actual, (first..stop).collect::<Vec<_>>(), "open GOP {start}..{end}");
         }
+
+        // Range selection also packet-copies from a snapped keyframe. Verify
+        // that reopening that prepared file retains the selected picture set.
+        let open_trimmed = dir.0.join("prepared-open.mp4");
+        let snapped = super::super::frames::snap_to_keyframe_blocking(
+            open.to_string_lossy().into_owned(), 2.005,
+        ).unwrap();
+        assert!((snapped - 2.0).abs() <= 0.000001);
+        super::super::frames::extract_clipper_segment_to_path_blocking(
+            open.to_string_lossy().into_owned(), snapped, 5.295, &open_trimmed,
+        ).unwrap();
+        let mut actual = Vec::new();
+        decode_export_frames(&open_trimmed, 0, 1, 0.005, 3.295, &AtomicBool::new(false), |bytes| {
+            let id = identity(&bytes);
+            assert!((timestamp(&bytes) - (id as f64 / 30.0 - 2.0)).abs() <= 0.000001);
+            actual.push(id);
+            Ok(())
+        }).unwrap();
+        assert_eq!(actual, (60..159).collect::<Vec<u32>>(), "prepared open GOP");
+        eprintln!("Open GOP snap + packet copy + owned decode: 99 exact source pictures");
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and libx264 on PATH"]
+    fn native_export_preserves_pixel_formats_aspect_and_rotation() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-pixel-formats-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        for (format, code) in [("yuv420p10le", 2u32), ("yuv422p", 4u32), ("yuv444p", 7u32)] {
+            let source = dir.0.join(format!("{format}.mp4"));
+            let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=s=64x48:r=5:d=1", "-vf", "setsar=4/3",
+                "-an", "-c:v", "libx264", "-pix_fmt", format, "-threads", "1"])
+                .arg(&source).status().unwrap();
+            assert!(status.success(), "generate {format}");
+            let oracle = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error",
+                "-noautorotate", "-i"]).arg(&source).args(["-map", "0:v:0", "-an",
+                "-pix_fmt", format, "-fps_mode", "passthrough", "-f", "rawvideo", "-"])
+                .output().unwrap();
+            assert!(oracle.status.success());
+            let mut offset = 0usize;
+            let mut frames = 0usize;
+            decode_export_frames(&source, 0, 1, 0.0, 1.0, &AtomicBool::new(false), |bytes| {
+                assert_eq!((word(&bytes, 2), word(&bytes, 3)), (64, 48));
+                assert_eq!((word(&bytes, 4), word(&bytes, 5)), (85, 48));
+                assert_eq!(word(&bytes, 6), code);
+                assert!((timestamp(&bytes) - frames as f64 / 5.0).abs() <= 0.000001);
+                let pixels = &bytes[HEADER_BYTES..];
+                assert_eq!(pixels, &oracle.stdout[offset..offset + pixels.len()], "{format} frame {frames}");
+                offset += pixels.len();
+                frames += 1;
+                Ok(())
+            }).unwrap();
+            assert_eq!(offset, oracle.stdout.len());
+            assert_eq!(frames, 5);
+            eprintln!("{format}: five byte-exact pictures with non-square SAR");
+        }
+        let source = dir.0.join("yuv444p.mp4");
+        let rotated = dir.0.join("rotate90.mp4");
+        let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&source).args(["-map", "0:v:0", "-c", "copy", "-metadata:s:v:0", "rotate=90"])
+            .arg(&rotated).status().unwrap();
+        assert!(status.success());
+        let oracle = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-i"])
+            .arg(&source).args(["-map", "0:v:0", "-an", "-vf", "format=rgba,transpose=cclock", "-pix_fmt", "rgba",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "-"]).output().unwrap();
+        assert!(oracle.status.success());
+        let mut offset = 0usize;
+        let mut frames = 0usize;
+        decode_export_frames(&rotated, 0, 1, 0.0, 1.0, &AtomicBool::new(false), |bytes| {
+            assert_eq!((word(&bytes, 2), word(&bytes, 3)), (48, 64));
+            assert_eq!((word(&bytes, 4), word(&bytes, 5)), (48, 85));
+            assert_eq!(word(&bytes, 6), 10);
+            assert!((timestamp(&bytes) - frames as f64 / 5.0).abs() <= 0.000001);
+            let pixels = &bytes[HEADER_BYTES..];
+            let expected = &oracle.stdout[offset..offset + pixels.len()];
+            assert_eq!(pixels, expected, "rotation picture {frames}");
+            offset += pixels.len();
+            frames += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(offset, oracle.stdout.len());
+        assert_eq!(frames, 5);
+        eprintln!("90-degree display rotation: five byte-exact oriented RGBA pictures");
     }
 
 }

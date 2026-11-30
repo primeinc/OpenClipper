@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation, repair/native-ctts-regression, repair/native-track-identity, repair/native-real-world-decoder]
+    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation, repair/native-ctts-regression, repair/native-track-identity, repair/native-real-world-decoder, repair/native-picture-formats]
   pull_request:
     branches: [master]
   workflow_dispatch:
