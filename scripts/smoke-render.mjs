@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
-import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
+import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
 
 const temporary = await mkdtemp(join(tmpdir(), "clipper-webcodecs-"));
 const sourceChannels = Number(process.env.SMOKE_CHANNELS || 1);
@@ -58,6 +58,20 @@ try {
   makeIdentityVideo(longFile, longIds);
   assertFrameTimeline(readFrameTimeline(longFile, 8), longIds, longIds.map(id => id / 30), "long input fixture");
   const longEncoded = (await readFile(longFile)).toString("base64");
+  const noCttsSource = join(temporary, "ctts-source.mp4");
+  const noCttsFile = join(temporary, "no-ctts.mp4");
+  const noCttsIds = Array.from({ length: 60 }, (_, i) => i);
+  makeIdentityVideo(noCttsSource, noCttsIds, { bits: 6, width: 320, height: 180 });
+  removeCompositionTiming(noCttsSource, noCttsFile);
+  assert.deepEqual(readFrameTimeline(noCttsFile).ids, noCttsIds, "Malformed-CTTS fixture must retain all pictures");
+  const noCttsEncoded = (await readFile(noCttsFile)).toString("base64");
+  const upstreamFile = process.env.CLIPPER_UPSTREAM_REORDER_FIXTURE;
+  const upstreamReference = upstreamFile ? readReferenceVideo(upstreamFile) : null;
+  if (upstreamReference) {
+    assert.equal(upstreamReference.frames.length, 48, "Pinned #488 fixture frame count");
+    assert.equal(upstreamReference.start, 0);
+    assert.ok(Math.abs(upstreamReference.end - 2) < .001);
+  }
   const nativeTrimEncoded = process.env.CLIPPER_NATIVE_TRIM_FIXTURE
     ? (await readFile(process.env.CLIPPER_NATIVE_TRIM_FIXTURE)).toString("base64") : null;
   const outDir = join(temporary, "dist");
@@ -77,6 +91,7 @@ try {
   });
   await writeFile(join(outDir, "index.html"),
     '<!doctype html><title>Clipper WebCodecs smoke</title><script type="module" src="/smoke.js"></script>');
+  if (upstreamFile) await writeFile(join(outDir, "__upstream-reorder.mp4"), await readFile(upstreamFile));
   server = await preview({ configFile, publicDir: false, build: { outDir },
     preview: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "warn" });
   const port = server.httpServer.address().port;
@@ -194,7 +209,7 @@ try {
       identitySettings.partsOverlay.enabled = false;
       const identityDiagnostics = [];
       const isLong = scenario.startsWith("long-");
-      if (isLong) identitySettings.formats.quality = "standard";
+      if (isLong || scenario === "upstream-avc") identitySettings.formats.quality = "high";
       // Exercise the desktop export muxer, including positional writes and finalization.
       let diskBytes = new Uint8Array();
       const outputSink = new WritableStream({
@@ -207,7 +222,11 @@ try {
           diskBytes.set(data, position);
         },
       });
-      const source = scenario === "native"
+      const source = scenario === "upstream-avc"
+        ? new File([await (await fetch("/__upstream-reorder.mp4")).arrayBuffer()], "upstream-reorder.mp4", { type: "video/mp4" })
+        : scenario === "no-ctts"
+        ? new File([Uint8Array.from(atob(${JSON.stringify(noCttsEncoded)}), c => c.charCodeAt(0))], "no-ctts.mp4", { type: "video/mp4" })
+        : scenario === "native"
         ? new File([Uint8Array.from(atob(${JSON.stringify(nativeTrimEncoded)}), c => c.charCodeAt(0))],
           'native-trim.mp4', { type: 'video/mp4' })
         : scenario === "vfr"
@@ -222,6 +241,7 @@ try {
       }, {
         clipWindow: { segments: scenario === "native" ? [{ startSec: 0, endSec: 0.495 }]
           : scenario === "vfr" ? [{ startSec: 0, endSec: 1.2 }]
+          : scenario === "no-ctts" || scenario === "upstream-avc" ? [{ startSec: 0, endSec: 2 }]
           : isLong ? [{ startSec: 0.705, endSec: 5.295 }]
           : [{ startSec: 0.105, endSec: 0.495 }, { startSec: 0.705, endSec: 1.095 }] },
         outputSink,
@@ -247,6 +267,13 @@ try {
     for (const scenario of ["long-direct", "long-canvas"]) {
       for (const preference of ["no-preference", "prefer-software"]) {
         frameOrders.push(await renderIdentity(preference, preference, format, scenario));
+      }
+    }
+    for (const preference of ["no-preference", "prefer-software"]) {
+      frameOrders.push(await renderIdentity(preference, preference, format, "no-ctts"));
+      if (${JSON.stringify(upstreamReference !== null)}) {
+        const portrait = { id: "youtube-shorts", platform: "youtube", aspectId: "9-16", mode: "crop" };
+        frameOrders.push(await renderIdentity(preference, preference, portrait, "upstream-avc"));
       }
     }
     console.log("SMOKE", "memory export and audio checks");
@@ -311,10 +338,13 @@ try {
   assert.equal(value.frameOrders.filter(order => order.scenario === "vfr").length, 1);
   assert.equal(value.frameOrders.filter(order => order.scenario === "long-direct").length, 2);
   assert.equal(value.frameOrders.filter(order => order.scenario === "long-canvas").length, 2);
+  assert.equal(value.frameOrders.filter(order => order.scenario === "no-ctts").length, 2);
+  assert.equal(value.frameOrders.filter(order => order.scenario === "upstream-avc").length, upstreamReference ? 2 : 0);
   for (const [index, order] of value.frameOrders.entries()) {
     const isLong = order.scenario.startsWith("long-");
     const expectedIds = order.scenario === "native" ? Array.from({ length: 15 }, (_, i) => i)
       : order.scenario === "vfr" ? Array.from({ length: 36 }, (_, i) => i).filter(i => i % 4 !== 2)
+      : order.scenario === "no-ctts" ? noCttsIds
       : isLong ? Array.from({ length: 138 }, (_, i) => i + 21)
       : stitchedIds;
     const expectedPts = expectedIds.map(id => isLong ? Math.max(0, id / 30 - 0.705)
@@ -325,9 +355,13 @@ try {
     await writeFile(file, Buffer.from(order.mp4Bytes));
     delete order.mp4Bytes;
     // Decode the exported MP4 independently, not with the library under test.
-    const timeline = readFrameTimeline(file, isLong ? 8 : 6);
-    assertFrameTimeline(timeline, expectedIds, expectedPts, label);
-    Object.assign(order, timeline);
+    if (order.scenario === "upstream-avc") {
+      order.reference = assertReferenceVideo(readReferenceVideo(file), upstreamReference, label);
+    } else {
+      const timeline = readFrameTimeline(file, isLong ? 8 : 6);
+      assertFrameTimeline(timeline, expectedIds, expectedPts, label);
+      Object.assign(order, timeline);
+    }
     if (isLong) assert.deepEqual(order.framePaths, [order.scenario === "long-direct" ? "direct" : "canvas"], label);
     assert.equal(order.codecPreferences?.decode, order.decode);
     assert.equal(order.codecPreferences?.requestedEncode, order.encode);

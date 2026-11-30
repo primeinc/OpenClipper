@@ -68,10 +68,21 @@ jobs:
         with:
           name: native-trim-handoff
           path: ${{ runner.temp }}/native-trim-handoff
+      - name: Retrieve pinned upstream AVC reorder regression
+        id: upstream
+        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'missing-reorder-metadata-v1.mp4'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vanilagy/mediabunny/f767b6f60156cf9395844a7774db2396ccc40348/test/public/missing-reorder-metadata-v1.mp4' -OutFile $path
+          if ((git hash-object $path) -ne '71c4d57885045a8d1c1aa17ffdc097b7e6277c8f') {
+            throw 'Upstream fixture blob hash mismatch'
+          }
+          "CLIPPER_UPSTREAM_REORDER_FIXTURE=$path" >> $env:GITHUB_ENV
       - name: Real Windows Edge media regression
         env:
           CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
-        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.upstream.outcome == 'success' }}
         run: node scripts/smoke-render.mjs
       - name: Build isolated WebView2 test host
         id: webview-host
@@ -79,7 +90,7 @@ jobs:
         shell: pwsh
         run: dotnet build scripts/webview2-smoke/WebView2Smoke.csproj -warnaserror -c Release -o "$env:RUNNER_TEMP/webview2-smoke"
       - name: Real Windows WebView2 media regression
-        if: ${{ !cancelled() && steps.webview-host.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.webview-host.outcome == 'success' && steps.upstream.outcome == 'success' }}
         shell: pwsh
         env:
           CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
