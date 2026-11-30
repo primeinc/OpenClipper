@@ -44,5 +44,5 @@ jobs:
       - name: Exercise real packaged SELECT / EXPORT
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "negative-control"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "negative-control-future"
         run: node scripts/smoke-desktop.mjs "$env:RUNNER_TEMP/desktop" 66c6fc5d5a9c038494b4324d83784e51c07f2811

@@ -54,9 +54,34 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     console.log("PASS actual clip selection in packaged UI");
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
     if (mode !== "clean") {
-      await evaluate(`(() => {
+      await evaluate(`(async () => {
+        const futureMode = ${JSON.stringify(mode.endsWith("-future"))};
+        let futureFrame = null;
+        if (futureMode) {
+          const video = document.createElement("video");
+          video.muted = true;
+          video.preload = "auto";
+          const src = [...document.querySelectorAll("video")].find(v => v.currentSrc)?.currentSrc;
+          if (!src) throw new Error("No native source URL on prepared project");
+          const event = (name, action) => new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("Timed out waiting for " + name)), 3500);
+            video.addEventListener(name, () => { clearTimeout(timer); resolve(); }, { once: true });
+            video.addEventListener("error", () => { clearTimeout(timer); reject(video.error); }, { once: true });
+            action();
+          });
+          await event("loadeddata", () => { video.src = src; video.load(); });
+          await event("seeked", () => { video.currentTime = 62 / 30 + 0.005; });
+          const canvas = new OffscreenCanvas(320, 180), ctx = canvas.getContext("2d");
+          ctx.drawImage(video, 0, 0, 320, 180);
+          const data = ctx.getImageData(0, 90, 320, 1).data;
+          let picture = 0;
+          for (let bit = 0; bit < 8; bit++) if (data[Math.floor((bit + .5) * 40) * 4] > 128) picture |= 1 << bit;
+          if (picture !== 62) throw new Error("Future source frame identity was " + picture + ", expected 62");
+          futureFrame = new VideoFrame(canvas, { timestamp: Math.round(62 / 30 * 1e6), duration: 33333 });
+          video.removeAttribute("src"); video.load();
+        }
         const NativeDecoder = globalThis.VideoDecoder;
-        const state = { injected: false, preferences: [], restore: () => { globalThis.VideoDecoder = NativeDecoder; } };
+        const state = { injected: false, preferences: [], restore: () => { globalThis.VideoDecoder = NativeDecoder; futureFrame?.close(); } };
         globalThis.__clipperFault = state;
         globalThis.VideoDecoder = class extends NativeDecoder {
           constructor(init) {
@@ -64,7 +89,12 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
             super({ ...init, output: frame => {
               count++;
               if (!state.injected && preference !== "prefer-software" && count === 33) {
-                held = frame;
+                if (futureMode) {
+                  state.injected = true;
+                  state.swappedPts = [futureFrame.timestamp, frame.timestamp];
+                  frame.close();
+                  init.output(futureFrame.clone());
+                } else held = frame;
                 return;
               }
               if (held) {
@@ -99,18 +129,23 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     const selected = Array.from({ length: 138 }, (_, i) => i + 21);
     const actual = readFrameTimeline(destination, 8);
     const expectedPts = selected.map(i => Math.max(0, i / 30 - .705));
-    if (mode === "negative-control") {
+    if (mode.startsWith("negative-control")) {
       const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
       assert.equal(fault.injected, true, "Real decoder fault was not injected");
       assert.throws(() => assertFrameTimeline(actual, selected, expectedPts, "old packaged SELECT / EXPORT"), /Wrong frame content/);
       const first = actual.ids.findIndex((id, i) => id !== selected[i]);
+      if (mode.endsWith("-future")) {
+        assert.equal(actual.ids[first], 62, "One-second future picture did not reach saved MP4");
+        assert.ok(actual.ids.filter(id => id === 62).length === 2, "Future picture was not duplicated later");
+        assert.equal(selected[first], 32);
+      }
       console.log("PASS old packaged negative control: genuine future-picture inversion caught", JSON.stringify({
         expected: selected.slice(first - 2, first + 5), actual: actual.ids.slice(first - 2, first + 5),
         outputIndex: first, fault,
       }));
     } else {
       assertFrameTimeline(actual, selected, expectedPts, "packaged SELECT / EXPORT " + mode);
-      if (mode === "recover-inversion") {
+      if (mode.startsWith("recover-")) {
         const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
         assert.equal(fault.injected, true);
         assert.ok(fault.preferences.includes("prefer-software"), "No software recovery: " + JSON.stringify(fault));
