@@ -335,6 +335,80 @@ fn seconds_to_stream_ticks(seconds: f64, time_base: ffmpeg::Rational) -> i64 {
 mod studio_boundary_tests {
     use super::*;
 
+    /// Exercise the real native packet-copy function with deliberately reordered
+    /// H.264 frames. A reference packet can have PTS beyond the requested end
+    /// while subsequent packets still present inside it.
+    #[test]
+    #[ignore = "requires FFmpeg and libx264 on PATH"]
+    fn packet_copy_retains_reordered_frames_and_audio_at_range_end() {
+        use std::process::Command;
+
+        struct FixtureDir(std::path::PathBuf);
+        impl Drop for FixtureDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-trim-{nonce}")));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("source.mp4");
+        let trimmed = dir.0.join("trimmed.mp4");
+        let fixture = Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-bf", "3", "-b_strategy", "0", "-g", "36", "-sc_threshold", "0",
+                "-c:a", "aac",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(fixture.status.success(), "{}", String::from_utf8_lossy(&fixture.stderr));
+
+        // Compare decoded pixels, not packet counts: B-frames can depend on
+        // references presented beyond the range end.
+        let frame_hashes = |path: &Path| -> Vec<String> {
+            let decoded = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(path)
+                .args([
+                    "-map", "0:v:0", "-vf", "trim=end=0.495", "-an",
+                    "-fps_mode", "passthrough", "-f", "framemd5", "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+            String::from_utf8(decoded.stdout)
+                .unwrap()
+                .lines()
+                .filter(|line| !line.starts_with('#') && !line.is_empty())
+                .map(|line| line.rsplit(',').next().unwrap().trim().to_owned())
+                .collect()
+        };
+        let expected = frame_hashes(&source);
+        assert_eq!(expected.len(), 15, "invalid source fixture");
+        extract_clipper_segment_to_path_blocking(
+            source.to_string_lossy().into_owned(), 0.0, 0.495, &trimmed,
+        ).unwrap();
+        assert_eq!(frame_hashes(&trimmed), expected, "selected video frames were lost or altered");
+
+        let mut input = ffmpeg::format::input(&trimmed).unwrap();
+        let mut audio_end = 0.0_f64;
+        for (stream, packet) in input.packets() {
+            if stream.parameters().medium() == Type::Audio {
+                let tb = stream.time_base();
+                let timestamp = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
+                let end = (timestamp + packet.duration()) as f64
+                    * tb.numerator() as f64 / tb.denominator() as f64;
+                audio_end = audio_end.max(end);
+            }
+        }
+        assert!(audio_end >= 0.495 - 1.0 / 48_000.0, "audio was prematurely truncated: {audio_end}");
+    }
+
     #[test]
     fn snapped_5994_fps_keyframes_keep_their_exact_pts() {
         let tb = ffmpeg::Rational(1, 90_000);
