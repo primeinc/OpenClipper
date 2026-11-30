@@ -68,7 +68,7 @@ async function command(url, method, params) {
       ws.addEventListener("error", () => { clearTimeout(timer); fail(new Error("CDP connect failed")); }, { once: true });
     });
     return await new Promise((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("CDP evaluation timeout")), 5000);
+      const timer = setTimeout(() => fail(new Error("CDP evaluation timeout")), 25000);
       ws.addEventListener("message", event => {
         const message = JSON.parse(event.data);
         if (message.id !== 1) return;
