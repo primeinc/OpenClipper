@@ -239,6 +239,8 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
           const c=document.querySelector(${JSON.stringify(selector)});
           const v=[...document.querySelectorAll("video")].find(x=>x.readyState>=2&&x.videoWidth>0);
           c.scrollIntoView({block:"center"}); v.pause();
+          window.__previewPlaybackEvents=[];
+          for(const type of ["play","pause","seeking","seeked","ended","waiting","stalled"])v.addEventListener(type,()=>window.__previewPlaybackEvents.push({type,time:v.currentTime,paused:v.paused,duration:v.duration,at:performance.now(),rect:c.getBoundingClientRect().toJSON()}));
           if(Math.abs(v.currentTime-.15)>.001) await new Promise((ok,fail)=>{
             const timer=setTimeout(()=>fail(Error("Playback start seek timeout")),3000);
             v.addEventListener("seeked",()=>{clearTimeout(timer);ok();},{once:true}); v.currentTime=.15;
@@ -258,7 +260,8 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
             return {time:v.currentTime,clip:{x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height}};
           })()`),5000);
           const png=await screenshot(before.clip);
-          const after=await evaluate(`(()=>{const v=[...document.querySelectorAll("video")].find(x=>x.readyState>=2&&x.videoWidth>0);return {time:v.currentTime,paused:v.paused};})()`);
+          const after=await evaluate(`(()=>{const v=[...document.querySelectorAll("video")].find(x=>x.readyState>=2&&x.videoWidth>0);return {time:v.currentTime,paused:v.paused,duration:v.duration,events:window.__previewPlaybackEvents};})()`);
+          console.log("PLAYBACK_CAPTURE",JSON.stringify({mode,target,before,after}));
           assert.ok(!after.paused&&after.time>=before.time,"preview stopped during capture");
           samples.push({before,after,png,target});
         }
