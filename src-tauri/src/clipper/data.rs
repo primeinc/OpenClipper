@@ -3,12 +3,6 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::video::ffmpeg::frames::extract_clipper_segment_to_path_blocking;
-use crate::video::ffmpeg::studio_clip::{
-    extract_studio_clip_blocking, ExtractClipperStudioClipResult,
-};
-use crate::video::ffmpeg::studio_thumbnails::{
-    extract_studio_thumbnails_blocking, ExtractClipperStudioThumbnailsResult,
-};
 use tauri::{AppHandle, Manager};
 
 pub(crate) const CLIPPER_TRIMMED_SEGMENT_FILE: &str = "clip-trimmed.mp4";
@@ -135,41 +129,6 @@ pub(crate) async fn extract_segment_to_project_data(
         fs::write(dir.join(CLIPPER_TRIM_METADATA_FILE), metadata.to_string())
             .map_err(|e| e.to_string())?;
         Ok(output_path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| format!("Task join error: {e}"))?
-}
-
-pub(crate) async fn extract_studio_clip_for_project(
-    app: &AppHandle,
-    project_id: &str,
-    start_sec: f64,
-    end_sec: f64,
-) -> Result<ExtractClipperStudioClipResult, String> {
-    let dir = clipper_project_data_dir(app, project_id)?;
-    tokio::task::spawn_blocking(move || extract_studio_clip_blocking(&dir, start_sec, end_sec))
-        .await
-        .map_err(|e| format!("Task join error: {e}"))?
-}
-
-pub(crate) async fn extract_studio_thumbnails_for_project(
-    app: &AppHandle,
-    project_id: &str,
-    video_file_name: String,
-    force: bool,
-) -> Result<ExtractClipperStudioThumbnailsResult, String> {
-    validate_export_file_name(&video_file_name)?;
-    let dir = clipper_project_data_dir(app, project_id)?;
-    let app_for_blocking = app.clone();
-    let project_id_for_blocking = project_id.to_string();
-    tokio::task::spawn_blocking(move || {
-        extract_studio_thumbnails_blocking(
-            dir,
-            video_file_name,
-            force,
-            Some(app_for_blocking),
-            project_id_for_blocking,
-        )
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?

@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, HStack } from "@chakra-ui/react";
-import { ExternalLink, ListOrdered } from "lucide-react";
+import { ListOrdered } from "lucide-react";
 import {
   OutlinedActionButton,
   getOutlinedActionSurfaceProps,
@@ -8,7 +8,6 @@ import {
 import { ClipperClipsSection } from "../clipper-clips-section.component";
 import { SIDE_PANEL_TAB_OPTIONS, TOOLBAR_ACTION_BUTTON_PROPS } from "./clipper-preview.constants";
 import type { ClipperPreviewSidePanelProps } from "./clipper-preview.types";
-import { activeClipPreviewsForMode } from "../../hooks/clipper-pipeline/clip-preview.util";
 
 export function ClipperPreviewSidePanel({
   theme,
@@ -38,25 +37,7 @@ export function ClipperPreviewSidePanel({
   isRendering = false,
   onOpenRenderQueue,
   onClipSourceModeChange,
-  onOpenInStudio,
-  openingInStudio = false,
 }: ClipperPreviewSidePanelProps) {
-  const listPreviews = activeClipPreviewsForMode(
-    clipSourceMode,
-    safeAutoPartsPreviews,
-    safeAiPreviews,
-    safeManualPreviews,
-  );
-  const canOpenInStudio =
-    Boolean(onOpenInStudio) && listPreviews.length > 0 && !openingInStudio;
-
-  const handleOpenInStudio = () => {
-    if (!onOpenInStudio || listPreviews.length === 0 || openingInStudio) return;
-    const active = listPreviews.find((p) => p.clip.index === activeClipIndex);
-    const clipIndex = active?.clip.index ?? listPreviews[0]!.clip.index;
-    onOpenInStudio(clipIndex);
-  };
-
   return (
     <Box
       minW={0}
@@ -100,26 +81,6 @@ export function ClipperPreviewSidePanel({
             Go to render queue
           </OutlinedActionButton>
 
-          {onOpenInStudio ? (
-            <OutlinedActionButton
-              startIcon={<ExternalLink size={16} />}
-              onClick={handleOpenInStudio}
-              disabled={!canOpenInStudio}
-              loading={openingInStudio}
-              loadingText="Opening…"
-              title={
-                openingInStudio
-                  ? "Opening Studio…"
-                  : canOpenInStudio
-                    ? "Open active clip in GrepCut Studio"
-                    : "Select a clip first"
-              }
-              flexShrink={0}
-              {...TOOLBAR_ACTION_BUTTON_PROPS}
-            >
-              Open in Studio
-            </OutlinedActionButton>
-          ) : null}
         </HStack>
 
         <HStack gap={1} flexShrink={0} align="center">
@@ -163,8 +124,6 @@ export function ClipperPreviewSidePanel({
           onDeleteAutoPartsClip={onDeleteAutoPartsClip}
           onDeleteManualClip={onDeleteManualClip}
           onUpsertManualClip={onUpsertManualClip}
-          onOpenInStudio={onOpenInStudio}
-          openingInStudio={openingInStudio}
           rangeWords={state.rangeWords}
           collageRegions={collageRegions}
           disabledCollageRegionIds={disabledCollageRegionIds}

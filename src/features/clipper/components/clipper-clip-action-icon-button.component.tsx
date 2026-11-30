@@ -3,7 +3,7 @@ import { IconButton, type IconButtonProps } from "@chakra-ui/react";
 import { clipperTheme } from "../shared/theme.util";
 import { useClipperUi } from "../shared/use-clipper-ui.hook";
 
-/** Borderless icon action in a clip card header (Open in Studio / Edit / Delete). */
+/** Borderless icon action in a clip card header (Edit / Delete). */
 export function ClipActionIconButton({
   tone = "default",
   ...props

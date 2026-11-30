@@ -78,12 +78,6 @@ Queue clips across formats and track render progress. Connect your channels to p
 
 [render-queue.webm](https://github.com/user-attachments/assets/068b656b-4654-463c-b67d-78f7fc628900)
 
-### Open the full video editor from Clipper
-
-Get complete control, frame-level precision, and the freedom to make any fix or polish you want. Jump from Open Clipper into GrepCut Studio, the full online video editor.
-
-[open-studio-from-clipper.webm](https://github.com/user-attachments/assets/7098a65d-8cdd-42f2-9da0-0570117b2e55)
-
 ## First-run setup
 
 Before creating your first project:
@@ -118,7 +112,7 @@ npm install
 Copy-Item .env.example .env
 ```
 
-The example uses `http://localhost:5000/api` for the GrepCut backend and `https://localhost:5173` for Studio. Set `VITE_API_BASE_URL` and `VITE_STUDIO_URL` in `.env` to the services you want to use. Account and publishing features need the backend; **Open in Studio** needs a running Studio instance. The backend and Studio are separate services and are not started by this repo.
+The example uses `http://localhost:5000/api` for the GrepCut backend. Set `VITE_API_BASE_URL` in `.env` to the service you want to use. Account and publishing features need the backend. The backend is not started by this repo.
 
 Prepare the native dependencies using the DirectML instructions below, then start the app:
 
@@ -353,7 +347,6 @@ You can point `OPEN_CLIPPER_ORT_DLL` at an existing compatible runtime DLL inste
 - [x] **Social provider verification:** provider review approvals for direct publishing
   - **TikTok:** app review approved (Production Live) and Direct Post audit approved (Content Posting API)
   - **YouTube:** approved (`youtube.upload` scope)
-- [x] **Studio integration:** connect Open Clipper with GrepCut Studio
 - [x] **MCP clip picking:** an external agent selects clips from transcript word indices and updates the preview
 
 ### Planned

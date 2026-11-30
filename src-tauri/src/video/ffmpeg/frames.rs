@@ -332,7 +332,7 @@ fn seconds_to_stream_ticks(seconds: f64, time_base: ffmpeg::Rational) -> i64 {
 }
 
 #[cfg(test)]
-mod studio_boundary_tests {
+mod keyframe_boundary_tests {
     use super::*;
 
     #[test]

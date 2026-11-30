@@ -388,7 +388,7 @@ fn source_revision(source: &Path) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
 }
 
-/// Publish a WebCodecs-verified copy as the derived range used by resume and Studio.
+/// Publish a WebCodecs-verified copy as the derived range used by resume.
 /// The external source is never touched, and rename failure preserves the old range.
 pub(crate) fn commit_prepared_range(
     directory: &Path,
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg CLI and Windows Media Foundation; run explicitly on Windows"]
-    fn repair_commit_reopen_and_studio_use_the_same_compatible_range() {
+    fn repair_commit_reopen_uses_the_same_compatible_range() {
         let root = Fixture::new();
         let original = root.0.join("original.mp4");
         assert!(Command::new("ffmpeg")
@@ -712,18 +712,6 @@ mod tests {
             codec::Id::H264
         );
         drop(reopened);
-        let cut =
-            super::super::studio_clip::extract_studio_clip_blocking(&directory, 0.0, 1.0).unwrap();
-        let studio = format::input(&directory.join(cut.file_name)).unwrap();
-        assert_eq!(
-            studio
-                .streams()
-                .best(Type::Video)
-                .unwrap()
-                .parameters()
-                .id(),
-            codec::Id::H264
-        );
         assert_eq!(fs::read(original).unwrap(), original_bytes);
     }
 

@@ -200,14 +200,6 @@ pub fn get_open_clipper_mcp_http_url(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn get_open_clipper_local_http_port(app: AppHandle) -> Result<u16, String> {
-    use tauri::Manager;
-    app.try_state::<crate::mcp::McpHttpServer>()
-        .map(|mcp| mcp.port)
-        .ok_or_else(|| "Local HTTP server is unavailable. Restart Clipper before opening Studio.".to_owned())
-}
-
-#[tauri::command]
 pub fn get_open_clipper_mcp_path() -> Result<String, String> {
     resolve_open_clipper_mcp_binary()
         .map(|path| path.to_string_lossy().into_owned())

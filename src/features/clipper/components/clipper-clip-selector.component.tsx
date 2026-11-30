@@ -4,7 +4,6 @@ import { Virtuoso, type ScrollerProps } from "react-virtuoso";
 import {
   AlertCircle,
   CheckCircle2,
-  ExternalLink,
   Loader2,
   Pencil,
   Trash2,
@@ -32,8 +31,6 @@ interface ClipperClipSelectorProps {
   onSelectClip: (index: number) => void;
   onDeleteClip?: (index: number) => void;
   onEditClip?: (index: number) => void;
-  onOpenInStudio?: (index: number) => void;
-  openingInStudio?: boolean;
   hideTitle?: boolean;
   rangeWords?: WordCue[];
   collageRegions?: CollageRegion[];
@@ -206,8 +203,6 @@ export const ClipperClipSelector: React.FC<ClipperClipSelectorProps> = ({
   onSelectClip,
   onDeleteClip,
   onEditClip,
-  onOpenInStudio,
-  openingInStudio = false,
   hideTitle = false,
   rangeWords = [],
   collageRegions = [],
@@ -303,20 +298,6 @@ export const ClipperClipSelector: React.FC<ClipperClipSelectorProps> = ({
             </HStack>
 
             <HStack gap={0} flexShrink={0}>
-              {onOpenInStudio ? (
-                <ClipActionIconButton
-                  aria-label={`Open clip ${preview.clip.index + 1} in Studio`}
-                  title={openingInStudio ? "Opening Studio…" : "Open in Studio"}
-                  disabled={openingInStudio}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (openingInStudio) return;
-                    onOpenInStudio(preview.clip.index);
-                  }}
-                >
-                  <ExternalLink size={14} strokeWidth={1.75} />
-                </ClipActionIconButton>
-              ) : null}
               {onEditClip ? (
                 <ClipActionIconButton
                   aria-label={`Edit clip ${preview.clip.index + 1}`}
