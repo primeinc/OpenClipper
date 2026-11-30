@@ -1,6 +1,6 @@
 # Open Clipper Privacy
 
-A local-first Windows desktop video editor based on [Open Clipper by GrepCut](https://github.com/GrepCut/OpenClipper). This fork removes Studio, vendor account and publishing features, telemetry, upstream update services and automatic network access. The original MIT license and attribution remain intact.
+A local-first Windows desktop video editor based on [Open Clipper by GrepCut](https://github.com/GrepCut/OpenClipper). This fork removes the external Studio website integration, vendor account and publishing middleware, application telemetry and automatic app-initiated network activity. Local editing-package export and direct provider publishing remain available; optional external access requires explicit consent. Windows and WebView2 can have separate platform-managed network activity, as documented in the privacy contract. The original MIT license and attribution remain intact.
 
 **Read the [privacy contract](docs/PRIVACY.md) before using optional connections.** Local editing, reframing, captions, batch rendering and local file exports remain available. Cloud providers, YouTube imports, MCP project access, model downloads and local diagnostics are off by default. A cloud provider must be enabled for the individual project; reminders are on until separately disabled for that provider. API credentials are session-only by default, with a separate opt-in to Windows Credential Manager.
 

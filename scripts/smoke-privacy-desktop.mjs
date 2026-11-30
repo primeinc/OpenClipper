@@ -218,6 +218,21 @@ try {
     assert.ok(transcript.error||transcript.result?.isError,JSON.stringify(transcript));
     assert.ok(!JSON.stringify(transcript).includes("PRIVATE_CANARY_TRANSCRIPT"));
     console.log("PASS actual MCP stdio does not disclose unapproved projects");
+    // Exercise the same running stdio process after native consent and revocation.
+    const mcpGrant={projectId:id,provider:"mcp",enabled:true,remind:true};
+    await nativeDialog("set_project_privacy",mcpGrant,"Project privacy");
+    try {
+      const allowed=await rpc(4,"tools/call",{name:"list_projects",arguments:{rows:100,skip:0}});
+      assert.ok(allowed.result&&!allowed.result.isError,JSON.stringify(allowed));
+      assert.ok(JSON.stringify(allowed).includes(id)&&!JSON.stringify(allowed).includes(id2),"MCP allowed-project list is not isolated");
+      const content=await rpc(5,"tools/call",{name:"get_project_transcript",arguments:{projectId:id}});
+      assert.ok(content.result&&!content.result.isError,JSON.stringify(content));
+      assert.ok(JSON.stringify(content).includes("PRIVATE_CANARY_TRANSCRIPT"),"Authorized transcript absent");
+    } finally { await invoke("set_project_privacy",{...mcpGrant,enabled:false}); }
+    const revoked=await rpc(6,"tools/call",{name:"get_project_transcript",arguments:{projectId:id}});
+    assert.ok(revoked.error||revoked.result?.isError,JSON.stringify(revoked));
+    assert.ok(!JSON.stringify(revoked).includes("PRIVATE_CANARY_TRANSCRIPT"));
+    console.log("PASS actual MCP stdio allows only the approved project and denies it immediately after revocation");
   } finally { mcp.stdin.end(); mcp.kill(); }
   await evaluate(targetUrl,`(()=>{history.pushState({},"","/clipper/${id}");dispatchEvent(new PopStateEvent("popstate"));return true})()`);
   const settings = await poll("Project privacy UI",()=>evaluate(targetUrl,`(()=>{const d=[...document.querySelectorAll("details")].find(e=>e.querySelector("summary")?.innerText.includes("Project privacy"));if(!d)return null;d.open=true;return {text:d.innerText,boxes:[...d.querySelectorAll("input[type=checkbox]")].map(x=>({checked:x.checked,disabled:x.disabled}))}})()`),30000);
