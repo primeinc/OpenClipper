@@ -83,7 +83,7 @@ jobs:
           CLIPPER_CHECK_PLAYBACK: "1"
           CLIPPER_PAN_BASELINE: ${{ matrix.baseline }}
           CLIPPER_LEGACY_TRACKING_CACHE: ${{ matrix.legacy }}
-          CLIPPER_VISION_BACKEND: ${{ matrix.backend }}
+          OPEN_CLIPPER_VISION_BACKEND: ${{ matrix.backend }}
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/pan-proof
           EXPECTED_REVISION: ${{ matrix.revision }}
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT" "$env:EXPECTED_REVISION"
