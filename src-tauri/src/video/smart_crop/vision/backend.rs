@@ -21,15 +21,15 @@ fn force_ort() -> bool {
         .is_ok_and(|value| value.eq_ignore_ascii_case("ort"))
 }
 
-/// OS WinML can terminate the process on a machine without a compatible
-/// D3D12 adapter, before its normal error fallback can execute. Probe once
-/// and retain the existing GPU path on capable machines.
+/// OS WinML can terminate the process before returning a device error.
+/// A D3D12 capability probe is insufficient (Hyper-V reports success but
+/// DirectML registration fails). Check the actual bundled provider once.
 fn winml_hardware_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        let available = crate::transcription::directml_adapter::has_d3d12_hardware_adapter();
+        let available = OrtVisionModel::directml_available();
         if !available {
-            log::info!("Vision: no compatible hardware D3D12 adapter; using bundled ORT");
+            log::info!("Vision: DirectML provider registration unavailable; using bundled ORT");
         }
         available
     })
