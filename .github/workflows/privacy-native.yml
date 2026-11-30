@@ -1,5 +1,6 @@
 name: Privacy native Windows build
 on:
+  workflow_dispatch:
   push:
     branches: [privacy/remove-vendor-surfaces]
     paths: ['.github/workflows/privacy-native.yml']

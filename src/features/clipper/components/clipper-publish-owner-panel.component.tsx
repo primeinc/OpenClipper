@@ -7,13 +7,6 @@ export function ClipperPublishOwnerPanel({ ownerId, connectedSplit = false }: { 
   const { owners } = useClipperOwners();
   const owner = owners.find(row=>row.id === ownerId) ?? null;
   if (!ownerId) {
-      setLinkedChannels([]);
-      return;
-    }
-    void loadOwnerChannels(ownerId).then(setLinkedChannels);
-  }, [ownerId, loadOwnerChannels, owners]);
-
-  if (!ownerId) {
     return null;
   }
 
