@@ -1,6 +1,8 @@
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::media::Type;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use super::presentation_clock::recover_nominal_composition;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) fn ensure_ffmpeg_init() -> Result<(), String> {
@@ -517,15 +519,17 @@ pub(crate) fn snap_to_keyframe_blocking(file_path: String, start_time: f64) -> R
     let tb = stream.time_base();
     let tb_sec = tb.numerator() as f64 / tb.denominator() as f64;
     let target_pts = seconds_to_stream_ticks(start_time, tb);
-    let target = (start_time * 1_000_000.0).round() as i64;
-    input
-        .seek(target, ..target)
-        .map_err(|e| format!("Seek error: {e}"))?;
+    let composition = recover_nominal_composition(&mut input, Path::new(&file_path), index, &AtomicBool::new(false))?;
+    if composition.is_none() {
+        let target = (start_time * 1_000_000.0).round() as i64;
+        input.seek(target, ..target).map_err(|e| format!("Seek error: {e}"))?;
+    }
     let mut best = 0.0;
-    for (packet_stream, packet) in input.packets() {
+    for (packet_stream, mut packet) in input.packets() {
         if packet_stream.index() != index || !packet.is_key() {
             continue;
         }
+        if let Some(composition) = &composition { composition.apply(&mut packet)?; }
         let pts = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
         if pts > target_pts {
             break;
@@ -547,6 +551,18 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
     ensure_ffmpeg_init()?;
     let mut input =
         ffmpeg::format::input(&file_path).map_err(|e| format!("Cannot open video: {e}"))?;
+    let video_indices: Vec<_> = input.streams()
+        .filter(|s| s.parameters().medium() == Type::Video
+            && !s.disposition().contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC))
+        .map(|s| s.index()).collect();
+    let mut compositions = std::collections::HashMap::new();
+    for index in video_indices {
+        if let Some(composition) = recover_nominal_composition(
+            &mut input, Path::new(&file_path), index, &AtomicBool::new(false),
+        )? {
+            compositions.insert(index, composition);
+        }
+    }
     let mut output =
         ffmpeg::format::output(output_path).map_err(|e| format!("Output error: {e}"))?;
     let mut stream_map = vec![None; input.streams().len()];
@@ -567,10 +583,13 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
     output
         .write_header_with(header_opts)
         .map_err(|e| format!("Header error: {e}"))?;
-    let target = (start_time * 1_000_000.0).round() as i64;
-    input
-        .seek(target, ..target)
-        .map_err(|e| format!("Seek error: {e}"))?;
+    // A damaged seek index describes packet order, not presentation order.
+    // The recovered table is already available, so scan compressed packets
+    // from the beginning and select the actual presentation keyframe.
+    if compositions.is_empty() {
+        let target = (start_time * 1_000_000.0).round() as i64;
+        input.seek(target, ..target).map_err(|e| format!("Seek error: {e}"))?;
+    }
     let mut video_mux_started = false;
     let mut stream_finished = vec![false; stream_map.len()];
     let mut remaining_streams = stream_map.iter().filter(|stream| stream.is_some()).count();
@@ -586,6 +605,7 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
         let is_video = medium == Type::Video;
         let is_audio = medium == Type::Audio;
         let input_tb = input_stream.time_base();
+        if let Some(composition) = compositions.get(&input_index) { composition.apply(&mut packet)?; }
         let timestamp = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
         let start_ts = seconds_to_stream_ticks(start_time, input_tb);
         let end_ts = seconds_to_stream_ticks(end_time, input_tb);

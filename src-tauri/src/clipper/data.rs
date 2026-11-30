@@ -130,7 +130,7 @@ pub(crate) async fn extract_segment_to_project_data(
         }
         // Version the packet-copy contract so old, potentially truncated media is not reused.
         let metadata = serde_json::json!({
-            "packetCopyVersion": 2,
+            "packetCopyVersion": 3,
             "clipStart": start_time,
             "clipEnd": end_time,
         });

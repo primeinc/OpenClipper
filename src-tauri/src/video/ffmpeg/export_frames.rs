@@ -592,4 +592,45 @@ mod tests {
         eprintln!("Shared presentation clock: {} correctly timed tracking samples; old raw PTS differs", repaired.len());
     }
 
+
+    #[test]
+    #[ignore = "requires generated missing-composition-timing media and FFmpeg"]
+    fn native_export_trim_repairs_missing_ctts_for_preview() {
+        let source = std::path::PathBuf::from(std::env::var("CLIPPER_NATIVE_NO_CTTS_FIXTURE").expect("Missing numbered source fixture"));
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-composition-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        assert!((super::super::frames::snap_to_keyframe_blocking(source.to_string_lossy().into_owned(), 2.31).unwrap()-2.0).abs()<1e-6);
+        for (start, end, first, stop) in [(0.0, 6.0, 0u32, 180u32), (2.0, 4.0, 60, 120)] {
+            let prepared = dir.0.join(format!("prepared-{first}.mp4"));
+            super::super::frames::extract_clipper_segment_to_path_blocking(
+                source.to_string_lossy().into_owned(), start, end, &prepared,
+            ).unwrap();
+            // Check timestamps with an independent demuxer, not PictureClock:
+            // recovery during export must not hide an invalid preview file.
+            let probe = Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_entries","frame=best_effort_timestamp_time","-of","csv=p=0"])
+                .arg(&prepared).output().unwrap();
+            assert!(probe.status.success());
+            let pts: Vec<f64> = String::from_utf8(probe.stdout).unwrap().lines()
+                .filter_map(|line| line.split(',').next()?.trim().parse().ok()).collect();
+            assert!(pts.len() >= (stop-first) as usize);
+            for (i,t) in pts.iter().take((stop-first) as usize).enumerate() {
+                assert!((t-i as f64/30.0).abs()<1e-6, "wrong preview PTS at picture {i}: {t}");
+            }
+            let mut seen = Vec::new();
+            decode_export_frames(&prepared,0,1,0.0,end-start,&AtomicBool::new(false),|bytes| {
+                seen.push(identity(&bytes)); Ok(())
+            }).unwrap();
+            assert_eq!(seen,(first..stop).collect::<Vec<u32>>());
+            if first==0 {
+                let hashes=|path:&Path| {
+                    let output=Command::new("ffprobe").args(["-v","error","-select_streams","v:0","-show_packets","-show_data_hash","sha256","-show_entries","packet=data_hash","-of","csv=p=0"]).arg(path).output().unwrap();
+                    assert!(output.status.success());
+                    String::from_utf8(output.stdout).unwrap()
+                };
+                assert_eq!(hashes(&source),hashes(&prepared),"lossless repair must retain compressed packet payloads");
+            }
+            eprintln!("Lossless missing-CTTS trim: {start}..{end}, {} original pictures with independent preview PTS",seen.len());
+        }
+    }
 }

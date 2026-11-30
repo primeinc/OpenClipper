@@ -66,7 +66,7 @@ impl NominalPictureClock {
         Ok(Self { cadence, seen, pictures: 0 })
     }
 
-    fn next(&mut self, frame: &Video, time_base: f64) -> Result<f64, String> {
+    fn next(&mut self, frame: &Video) -> Result<(usize, i64), String> {
         // Use the unmodified packet identity carried by the decoder, not the
         // best-effort display timestamp. A lost/duplicated picture invalidates
         // the whole repaired timeline rather than shifting later pictures.
@@ -84,7 +84,7 @@ impl NominalPictureClock {
             .and_then(|offset| self.cadence.first.checked_add(offset))
             .ok_or("Nominal video timestamp overflow")?;
         self.pictures += 1;
-        Ok(ticks as f64 * time_base)
+        Ok((original, ticks))
     }
 
     fn finish(&self) -> Result<(), String> {
@@ -119,7 +119,7 @@ impl PictureClock {
 
     pub(crate) fn timestamp(&mut self, frame: &Video, time_base: f64) -> Result<f64, String> {
         let pts = if let Some(clock) = self.nominal.as_mut() {
-            clock.next(frame, time_base)?
+            clock.next(frame)?.1 as f64 * time_base
         } else {
             frame.timestamp().ok_or("Decoded picture has no presentation timestamp")? as f64 * time_base
         };
@@ -137,4 +137,114 @@ impl PictureClock {
         if let Some(clock) = self.nominal.as_ref() { clock.finish()?; }
         Ok(())
     }
+}
+
+// A lossless MOV composition table repair. The decoded picture order supplies
+// each original packet's presentation timestamp; shifting the decode clock
+// by the maximum reordering lead keeps every muxed PTS >= DTS. No image is
+// re-encoded, and other streams retain their original timestamps.
+pub(crate) struct NominalComposition {
+    first: i64,
+    step: i64,
+    presentation: Vec<i64>,
+    decode_lead: i64,
+}
+
+impl NominalComposition {
+    pub(crate) fn apply(&self, packet: &mut Packet) -> Result<(), String> {
+        let original = packet.pts().ok_or("Missing nominal packet PTS")?;
+        if packet.dts() != Some(original) {
+            return Err("Nominal packet decode identity changed".into());
+        }
+        let index = original.checked_sub(self.first)
+            .filter(|offset| *offset >= 0 && *offset % self.step == 0)
+            .and_then(|offset| usize::try_from(offset / self.step).ok())
+            .ok_or("Invalid nominal packet identity")?;
+        let pts = *self.presentation.get(index).ok_or("Nominal packet identity out of range")?;
+        let dts = original.checked_sub(self.decode_lead).ok_or("Nominal DTS overflow")?;
+        if pts < dts { return Err("Nominal composition offset is negative".into()); }
+        packet.set_pts(Some(pts));
+        packet.set_dts(Some(dts));
+        Ok(())
+    }
+}
+
+fn collect_composition(
+    decoder: &mut ffmpeg::decoder::Video,
+    clock: &mut NominalPictureClock,
+    presentation: &mut [i64],
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    loop {
+        check_cancel(cancel)?;
+        let mut frame = Video::empty();
+        match decoder.receive_frame(&mut frame) {
+            Ok(()) => {
+                let (index, ticks) = clock.next(&frame)?;
+                presentation[index] = ticks;
+            }
+            Err(ffmpeg::Error::Eof) => return Ok(()),
+            Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => return Ok(()),
+            Err(e) => return Err(format!("Cannot recover video composition order: {e}")),
+        }
+    }
+}
+
+/// Only the existing validated nominal-cadence policy can authorize a repair.
+/// Normal composition offsets and variable cadence never enter this path.
+/// The input is rewound before returning so packet-copy callers can seek or
+/// iterate as usual.
+pub(crate) fn recover_nominal_composition(
+    input: &mut ffmpeg::format::context::Input,
+    path: &Path,
+    stream_index: usize,
+    cancel: &AtomicBool,
+) -> Result<Option<NominalComposition>, String> {
+    let stream = input.stream(stream_index).ok_or("Missing video stream")?;
+    let codec_id = stream.parameters().id();
+    if codec_id != ffmpeg::codec::Id::H264
+        || !input.format().name().split(',').any(|name| name == "mov") {
+        return Ok(None);
+    }
+    let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+        .and_then(|context| context.decoder().video())
+        .map_err(|e| format!("Cannot open composition decoder: {e}"))?;
+    let clock = PictureClock::prepare(input, path, stream_index, codec_id, decoder.has_b_frames(), cancel)?;
+    let Some(mut nominal) = clock.nominal else { return Ok(None); };
+    let mut presentation = Vec::new();
+    presentation.try_reserve_exact(nominal.cadence.packets)
+        .map_err(|_| "Cannot allocate composition timestamp table")?;
+    presentation.resize(nominal.cadence.packets, 0);
+    loop {
+        check_cancel(cancel)?;
+        let mut packet = Packet::empty();
+        match packet.read(input) {
+            Ok(()) => {}
+            Err(ffmpeg::Error::Eof) => break,
+            Err(e) => return Err(format!("Cannot read nominal video packet: {e}")),
+        }
+        if packet.stream() != stream_index { continue; }
+        decoder.send_packet(&packet).map_err(|e| format!("Cannot submit nominal video packet: {e}"))?;
+        collect_composition(&mut decoder, &mut nominal, &mut presentation, cancel)?;
+    }
+    decoder.send_eof().map_err(|e| format!("Cannot drain composition decoder: {e}"))?;
+    collect_composition(&mut decoder, &mut nominal, &mut presentation, cancel)?;
+    nominal.finish()?;
+    let mut decode_lead = 0i64;
+    for (index, pts) in presentation.iter().enumerate() {
+        let original = i64::try_from(index).ok()
+            .and_then(|n| n.checked_mul(nominal.cadence.step))
+            .and_then(|offset| nominal.cadence.first.checked_add(offset))
+            .ok_or("Nominal packet timestamp overflow")?;
+        decode_lead = decode_lead.max(original.checked_sub(*pts).ok_or("Nominal composition offset overflow")?);
+    }
+    *input = ffmpeg::format::input(path).map_err(|e| format!("Cannot reopen composition source: {e}"))?;
+    // A genuinely non-reordered stream needs no rewritten timestamps.
+    if decode_lead == 0 { return Ok(None); }
+    Ok(Some(NominalComposition {
+        first: nominal.cadence.first,
+        step: nominal.cadence.step,
+        presentation,
+        decode_lead,
+    }))
 }
