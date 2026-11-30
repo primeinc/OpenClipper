@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   export:
+    needs: native-trim
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -39,7 +40,13 @@ jobs:
           }
           ffmpeg -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: native-trim-handoff
+          path: ${{ runner.temp }}/native-trim-handoff
       - name: Real Windows Edge media regression
+        env:
+          CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
         run: node scripts/smoke-render.mjs
 
@@ -73,3 +80,10 @@ jobs:
           EOF
           cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib
           cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib packet_copy_retains_reordered_frames_and_audio_at_range_end -- --ignored --nocapture
+          CLIPPER_NATIVE_TRIM_FIXTURE_DIR="$RUNNER_TEMP/native-trim-handoff" cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib export_native_trim_handoff_fixture -- --ignored --nocapture
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-trim-handoff
+          path: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
+          if-no-files-found: error
+          retention-days: 7

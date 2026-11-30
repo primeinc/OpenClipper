@@ -447,6 +447,31 @@ mod studio_boundary_tests {
         }
     }
 
+    /// Produce a real native-trim result for the Windows renderer's end-to-end
+    /// regression. The fixture's six luminance bands carry the original frame ID.
+    #[test]
+    #[ignore = "requires FFmpeg, libx264 and CLIPPER_NATIVE_TRIM_FIXTURE_DIR"]
+    fn export_native_trim_handoff_fixture() {
+        use std::process::Command;
+        let dir = std::path::PathBuf::from(std::env::var_os("CLIPPER_NATIVE_TRIM_FIXTURE_DIR").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        let fixture = Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "nullsrc=s=320x180:r=30,geq=lum='16+219*bitand(floor(N/pow(2,floor(X*6/W))),1)':cb=128:cr=128",
+                "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-bf", "3", "-b_strategy", "0", "-g", "36", "-sc_threshold", "0",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(fixture.status.success(), "{}", String::from_utf8_lossy(&fixture.stderr));
+        extract_clipper_segment_to_path_blocking(
+            source.to_string_lossy().into_owned(), 0.0, 0.495, &dir.join("native-trim.mp4"),
+        ).unwrap();
+    }
+
     #[test]
     fn snapped_5994_fps_keyframes_keep_their_exact_pts() {
         let tb = ffmpeg::Rational(1, 90_000);
