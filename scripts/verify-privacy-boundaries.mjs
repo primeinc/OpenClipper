@@ -7,7 +7,7 @@ assert.equal(config.identifier,"com.openclipper.privacy");
 assert.equal(security.assetProtocol.enable,false);
 assert.deepEqual(security.assetProtocol.scope,[]);
 assert.equal(config.bundle.createUpdaterArtifacts,false);
-assert.equal(config.plugins.updater,undefined);
+assert.deepEqual(config.plugins.updater,{pubkey:"",endpoints:[]});
 const sources=security.csp.split(";").flatMap(s=>s.trim().split(/\s+/).slice(1));
 for(const source of sources){
   assert.ok(!["*","http:","https:","ws:","wss:"].includes(source),"Unrestricted CSP: "+source);
@@ -22,4 +22,4 @@ for(const file of assets){
   const body=fs.readFileSync(path.join("dist/assets",file),"utf8");
   assert.ok(!/studio\.grepcut\.com|api\.grepcut\.com|api\.x\.com|ingest\.sentry\.io|google-analytics\.com/i.test(body),"Unexpected vendor endpoint in "+file);
 }
-console.log("PASS production renderer CSP, private identity, no wildcard asset protocol/updater/Sentry or vendor transfer endpoint in bundled assets");
+console.log("PASS production renderer CSP, private identity, no wildcard asset protocol, default updater endpoint, Sentry or vendor transfer endpoint in bundled assets");

@@ -53,7 +53,7 @@ pub struct McpHttpState(tokio::sync::Mutex<Option<Running>>);
 
 async fn start(database: Arc<DatabaseConnection>) -> Result<Running,String> {
     // The OS chooses an available loopback port. No env override or LAN binding.
-    let listener = tokio::net::TcpListener::bind(([127,0,0,1],0)).await.map_err(|e|e.to_string())?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e|e.to_string())?;
     let addr = listener.local_addr().map_err(|e|e.to_string())?;
     let host = addr.to_string();
     let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
@@ -121,7 +121,8 @@ mod privacy_http_tests {
         assert_eq!(client.get(studio).bearer_auth(&token).send().await.unwrap().status(),StatusCode::NOT_FOUND);
         drop(running);
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(request().bearer_auth(&token).send().await.is_err());
+        let fresh=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        assert!(fresh.post(&url).bearer_auth(&token).send().await.is_err());
         db.database.close().await.unwrap();
         let _=std::fs::remove_file(path);
     }

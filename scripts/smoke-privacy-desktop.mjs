@@ -134,6 +134,10 @@ try {
   }
   console.log("PASS no Studio or MCP HTTP listener");
   assert.equal(await invoke("is_app_updater_enabled"), false);
+  assert.equal(await invoke("get_private_update_source"), null);
+  assert.equal(await invoke("get_mcp_http_connection"), null);
+  assert.equal(await invoke("get_replay_capture_enabled"), false);
+  assert.equal(await invoke("get_external_links_allowed"), false);
   assert.equal(await invoke("get_model_downloads_allowed"), false);
   assert.equal(await invoke("get_local_diagnostics_enabled"), false);
   const db = await invoke("local_database_info");
@@ -143,7 +147,7 @@ try {
   const now = new Date().toISOString();
   for (const projectId of [id,id2]) {
     await invoke("local_project_put", {ownerId, project:{id:projectId,name:"Privacy smoke "+projectId,description:null,status:"draft",projectType:"clipper",metadata:{version:1,stage:"upload"},createdAt:now,updatedAt:now,user:null,videos:[],storageLocation:"local",localDirectoryPath:null}});
-    for (const provider of ["groq","openrouter","youtube","mcp"]) {
+    for (const provider of ["groq","openrouter","youtube","mcp","youtube-publish","x-publish"]) {
       const grant = await invoke("get_project_privacy", {projectId,provider});
       assert.equal(grant.enabled,false,provider+" default");
       assert.equal(grant.remind,true,provider+" reminder default");
@@ -194,7 +198,7 @@ try {
   assert.ok(settings.boxes.length>=6,JSON.stringify(settings));
   assert.ok(settings.boxes.every(x=>!x.checked),"A privacy checkbox was on by default");
   console.log("PASS visible default-off project controls");
-  const appAttempts=attempts.filter(line=>/groq|openrouter|grepcut|sentry|google-analytics|youtube|googlevideo|privacy-smoke\.invalid/i.test(line));
+  const appAttempts=attempts.filter(line=>/groq|openrouter|grepcut|sentry|google-analytics|youtube|googlevideo|googleapis|api\.x\.com|privacy-smoke\.invalid/i.test(line));
   assert.deepEqual(appAttempts,[],"Unexpected application egress: "+JSON.stringify(appAttempts));
   console.log("PASS no app/provider proxy attempts with all permissions off. Other WebView/system proxy attempts:",JSON.stringify(attempts));
   await invoke("local_project_delete",{id,ownerId});
