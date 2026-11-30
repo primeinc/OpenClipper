@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect } from "react";
 import { VStack } from "@chakra-ui/react";
-import { useNavigate } from "react-router-dom";
 import type { ClipperFormatResult } from "../shared/state.util";
 import { ClipperExportHistoryList } from "./clipper-export-history-list.component";
 import { ClipperExportsScreenHeader } from "./clipper-exports-screen-header.component";
@@ -19,7 +18,6 @@ export const ClipperExportsView: React.FC<ClipperExportsViewProps> = ({
   projectId,
   onRefreshHistory,
 }) => {
-  const navigate = useNavigate();
   const totalExports = exportHistory.length;
 
   useEffect(() => {
@@ -29,10 +27,6 @@ export const ClipperExportsView: React.FC<ClipperExportsViewProps> = ({
   const handleOpenFolder = useCallback(async () => {
     await openClipperExportsDir(projectId);
   }, [projectId]);
-
-  const handleGoToPublish = useCallback(() => {
-    navigate("/clipper?tab=publish");
-  }, [navigate]);
 
   const description = sourceFileName
     ? `${totalExports} file${totalExports !== 1 ? "s" : ""} from ${sourceFileName}, saved to your project exports folder.`
@@ -44,7 +38,6 @@ export const ClipperExportsView: React.FC<ClipperExportsViewProps> = ({
         title="Exports"
         description={description}
         onOpenFolder={() => void handleOpenFolder()}
-        onGoToPublish={handleGoToPublish}
       />
 
       <ClipperExportHistoryList exports={exportHistory} projectId={projectId} />

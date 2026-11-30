@@ -1,20 +1,18 @@
 import React from "react";
 import { Box, Button, HStack, Text } from "@chakra-ui/react";
-import { FolderOpen, Send } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { useClipperUi } from "../shared/use-clipper-ui.hook";
 
 interface ClipperExportsScreenHeaderProps {
   title: string;
   description: string;
   onOpenFolder: () => void;
-  onGoToPublish: () => void;
 }
 
 export function ClipperExportsScreenHeader({
   title,
   description,
   onOpenFolder,
-  onGoToPublish,
 }: ClipperExportsScreenHeaderProps) {
   const { theme, outlineButton } = useClipperUi();
 
@@ -34,12 +32,6 @@ export function ClipperExportsScreenHeader({
             <HStack gap={2}>
               <FolderOpen size={16} />
               <Text>Open folder</Text>
-            </HStack>
-          </Button>
-          <Button size="sm" borderRadius="xl" {...outlineButton} onClick={onGoToPublish}>
-            <HStack gap={2}>
-              <Send size={16} />
-              <Text>Publish</Text>
             </HStack>
           </Button>
         </HStack>

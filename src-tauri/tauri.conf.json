@@ -45,15 +45,7 @@
       }
     }
   },
-  "plugins": {
-    "deep-link": {
-      "desktop": {
-        "schemes": [
-          "openclipper"
-        ]
-      }
-    }
-  },
+  "plugins": {},
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": false,

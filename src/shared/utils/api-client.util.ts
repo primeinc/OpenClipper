@@ -100,7 +100,8 @@ const addToQueue = (): Promise<string> => {
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 0,
-  withCredentials: true,
+  withCredentials: false,
+  adapter: async () => { throw new Error("Vendor account and publishing services are not included in the privacy edition."); },
 });
 
 // --- Utilities ---

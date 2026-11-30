@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::app::{distribution, protocols, window};
+use crate::app::{protocols, window};
 use crate::invoke_handler;
 use crate::storage::database;
 use crate::transcription::ParakeetService;
@@ -20,8 +20,6 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
     }));
-    #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_deep_link::init());
     protocols::register(builder)
         .manage(NativeJobRegistry::default())
         .plugin(tauri_plugin_dialog::init())
@@ -76,11 +74,6 @@ pub fn run() {
                 app.manage(mcp_http);
             } else {
                 log::error!("Open Clipper MCP HTTP server failed to start on port {mcp_port}");
-            }
-            #[cfg(any(windows, target_os = "linux"))]
-            if !distribution::is_packaged() {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                app.deep_link().register_all()?;
             }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {

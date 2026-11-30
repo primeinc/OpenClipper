@@ -4,7 +4,6 @@ import { useTheme } from "../../../theme";
 import { SecondaryMainTitle } from "../../../shared/fonts/secondary-main-title.font";
 import { TranscriptionSection } from "./settings/transcription-section.component";
 import { FillMetadataAgentPromptSection } from "./settings/fill-metadata-agent-prompt-section.component";
-import { DeleteAccountSection } from "../../settings/delete-account-section.component";
 
 export function ClipperHomeSettingsView() {
   const { theme } = useTheme();
@@ -28,7 +27,6 @@ export function ClipperHomeSettingsView() {
       <Text color={theme.text.muted} fontSize="sm">No upstream update channel. Install verified privacy-edition builds manually.</Text>
       <TranscriptionSection variant="flat" />
       <FillMetadataAgentPromptSection />
-      <DeleteAccountSection />
     </VStack>
   );
 }

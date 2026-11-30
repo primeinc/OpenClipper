@@ -7,7 +7,6 @@ import { useTauriTitleBarHandlers } from "../../../shared/hooks/use-tauri-title-
 import { asset } from "../../../shared/utils/asset.util";
 import { isTauri } from "../../../shared/utils/platform.util";
 import { colors, useTheme } from "../../../theme";
-import { AccountHeaderAction } from "../../authentication/components/account-header-action.component";
 
 export interface ClipperLayoutStep {
   current?: number;
@@ -138,7 +137,6 @@ export const ClipperLayout: React.FC<ClipperLayoutProps> = ({
             {isTauri() ? (
               <HStack gap={1} flexShrink={0} alignSelf="stretch" alignItems="center">
                 {headerActions}
-                <AccountHeaderAction />
                 <WindowControls
                   textColor={theme.text.muted}
                   btnHoverBg={theme.surface.hover}
@@ -147,7 +145,6 @@ export const ClipperLayout: React.FC<ClipperLayoutProps> = ({
             ) : (
               <HStack gap={1} flexShrink={0}>
                 {headerActions}
-                <AccountHeaderAction />
               </HStack>
             )}
           </HStack>
