@@ -8,7 +8,8 @@ use super::types::{
     LocalTranscriptionProgress, ParakeetTranscriptionResult, TranscriptionError,
     TranscriptionWord, WhisperModelStatus,
 };
-use crate::infra::model_cache::download_model_file_to_cache;
+use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file};
+use crate::privacy::begin_model_download;
 use sherpa_onnx::{
     OfflineRecognizer, OfflineRecognizerConfig, OfflineRecognizerResult, OfflineWhisperModelConfig,
     Wave,
@@ -52,7 +53,7 @@ static DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn model_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_data_dir()
+        .app_local_data_dir()
         .map(|dir| dir.join("models").join(MODEL_DIR_NAME))
         .map_err(|error| format!("Cannot resolve Whisper model directory: {error}"))
 }
@@ -73,6 +74,7 @@ pub fn model_status(app: &AppHandle) -> Result<WhisperModelStatus, String> {
 }
 
 pub fn download_and_install_model(app: &AppHandle) -> Result<PathBuf, String> {
+    let permit = begin_model_download()?;
     let _guard = DOWNLOAD_LOCK
         .lock()
         .map_err(|_| "Whisper download lock poisoned".to_string())?;
@@ -83,7 +85,7 @@ pub fn download_and_install_model(app: &AppHandle) -> Result<PathBuf, String> {
     for file in REQUIRED_FILES {
         let local = path.join(file);
         let remote = format!("{MODEL_CDN_PREFIX}/{file}");
-        download_model_file_to_cache(app, &local, &remote)
+        download_model_file_to_cache(app, &local, &remote, permit)
             .map_err(|error| format!("Failed to download Whisper {file}: {error}"))?;
     }
 
@@ -181,6 +183,10 @@ where
 
     if !installed(&model_dir) {
         return Err(TranscriptionError::ModelNotInstalled.to_string());
+    }
+
+    for file in REQUIRED_FILES {
+        verify_model_file(&model_dir.join(file), &format!("{MODEL_CDN_PREFIX}/{file}"))?;
     }
 
     if !audio_exists {

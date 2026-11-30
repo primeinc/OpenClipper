@@ -1,11 +1,42 @@
 //! Native consent authority for local MCP clients and YouTube imports.
-use std::{collections::HashMap, sync::{atomic::{AtomicBool, Ordering}, Arc, Weak}};
+use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use crate::storage::{database::LocalDb, repository::{ProjectRepository, RecordRepository}};
 use crate::storage::migrator::m002_shared_workspace::SHARED_WORKSPACE_OWNER_ID;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+// Odd epoch = allowed. Every state transition invalidates existing download permits.
+static MODEL_DOWNLOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
+#[derive(Clone, Copy)]
+pub struct ModelDownloadPermit(u64);
+
+#[tauri::command]
+pub fn get_model_downloads_allowed() -> bool {
+    MODEL_DOWNLOAD_EPOCH.load(Ordering::Acquire) % 2 == 1
+}
+
+#[tauri::command]
+pub fn set_model_downloads_allowed(allowed: bool) {
+    let _ = MODEL_DOWNLOAD_EPOCH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        Some(if old % 2 == u64::from(allowed) { old + 2 } else { old + 1 })
+    });
+}
+
+pub fn begin_model_download() -> Result<ModelDownloadPermit, String> {
+    let permit = ModelDownloadPermit(MODEL_DOWNLOAD_EPOCH.load(Ordering::Acquire));
+    require_model_downloads(permit)?;
+    Ok(permit)
+}
+
+pub fn require_model_downloads(permit: ModelDownloadPermit) -> Result<(), String> {
+    if permit.0 % 2 == 1 && permit.0 == MODEL_DOWNLOAD_EPOCH.load(Ordering::Acquire) {
+        Ok(())
+    } else {
+        Err("Model downloads are disabled or permission changed. Enable explicit model downloads in Settings and retry.".into())
+    }
+}
 
 const NAMESPACE: &str = "privacy-project-provider-v1";
 
@@ -119,6 +150,18 @@ pub async fn authorize_youtube(app: &AppHandle, project_id: &str, cancelled: &Ar
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_download_opt_in_and_revocation() {
+        set_model_downloads_allowed(false);
+        assert!(begin_model_download().is_err());
+        set_model_downloads_allowed(true);
+        let permit = begin_model_download().unwrap();
+        assert!(require_model_downloads(permit).is_ok());
+        set_model_downloads_allowed(false);
+        set_model_downloads_allowed(true);
+        assert!(require_model_downloads(permit).is_err());
+        set_model_downloads_allowed(false);
+    }
     #[test]
     fn defaults_and_provider_scope() {
         assert!(!ProjectPermission::default().enabled);

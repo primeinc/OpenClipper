@@ -7,6 +7,8 @@ macro_rules! invoke_handler {
             crate::commands::frontend::set_local_diagnostics_enabled,
             crate::privacy::get_project_privacy,
             crate::privacy::set_project_privacy,
+            crate::privacy::get_model_downloads_allowed,
+            crate::privacy::set_model_downloads_allowed,
             crate::commands::app_updates::get_app_name,
             crate::commands::app_updates::get_app_version,
             crate::commands::app_updates::is_app_updater_enabled,

@@ -1,7 +1,8 @@
 //! UVR-MDX-NET-Voc_FT (ONNX) — isolate vocals before ASR.
 //! Host STFT → ORT spectrogram core → iSTFT (UVR / audio-separator convention).
 
-use crate::infra::model_cache::download_model_file_to_cache;
+use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file};
+use crate::privacy::begin_model_download;
 use crate::infra::ort_runtime::ensure_ort_loaded;
 use crate::transcription::types::TranscriptionError;
 use ort::session::Session;
@@ -66,7 +67,7 @@ pub fn model_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
     let app_data = app
         .path()
-        .app_data_dir()
+        .app_local_data_dir()
         .map(|dir| dir.join("models").join(MODEL_DIR_NAME))
         .map_err(|error| format!("Cannot resolve vocals model directory: {error}"))?;
     if installed(&app_data) {
@@ -130,6 +131,7 @@ pub fn model_status(app: &AppHandle) -> Result<VocalsIsolateModelStatus, String>
 }
 
 pub fn download_and_install_model(app: &AppHandle) -> Result<PathBuf, String> {
+    let permit = begin_model_download()?;
     let _guard = DOWNLOAD_LOCK
         .lock()
         .map_err(|_| "Vocals model download lock poisoned".to_string())?;
@@ -140,7 +142,7 @@ pub fn download_and_install_model(app: &AppHandle) -> Result<PathBuf, String> {
     for file in REQUIRED_FILES {
         let local = path.join(file);
         let remote = format!("{MODEL_CDN_PREFIX}/{file}");
-        download_model_file_to_cache(app, &local, &remote)
+        download_model_file_to_cache(app, &local, &remote, permit)
             .map_err(|error| format!("Failed to download {file}: {error}"))?;
     }
 
@@ -477,6 +479,7 @@ fn get_or_create_session(
         None => true,
     };
     if needs_rebuild {
+        verify_model_file(onnx_path, &format!("{MODEL_CDN_PREFIX}/{ONNX_FILE}"))?;
         let (session, provider) = build_session(onnx_path)?;
         *cache = Some(CachedSession {
             onnx_path: onnx_path.to_path_buf(),

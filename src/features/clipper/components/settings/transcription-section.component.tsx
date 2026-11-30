@@ -1,3 +1,4 @@
+import { ModelDownloadPrivacySetting } from "./model-download-privacy-setting.component";
 import React from "react";
 import { HStack, Text, VStack, useDisclosure } from "@chakra-ui/react";
 import { Download, Trash2 } from "lucide-react";
@@ -113,6 +114,7 @@ export const TranscriptionSection: React.FC<TranscriptionSectionProps> = ({
   if (variant === "flat") {
     return (
       <>
+        <ModelDownloadPrivacySetting />
         {vocalsControls}
         <TranscriptionModelRow
           selected={activeEngine === "parakeet"}
@@ -183,6 +185,7 @@ export const TranscriptionSection: React.FC<TranscriptionSectionProps> = ({
         defaultOpen={defaultOpen}
       >
         <VStack align="stretch" gap={3}>
+          <ModelDownloadPrivacySetting />
           {vocalsControls}
           {model.showModelPanel && (
             <Text fontSize="xs" color={theme.text.muted}>

@@ -43,7 +43,6 @@ export function ClipperHomePage() {
   const { open: isCreateOpen, onOpen: onCreateOpen, onClose: onCreateClose } = useDisclosure();
   const [ownersBackLink, setOwnersBackLink] = useState<ClipperLayoutBackLink | null>(null);
   const setup = useClipperSetupReadiness();
-  const canCreateProject = projects.length > 0 || setup.setupReady;
   const refreshSetup = setup.refresh;
   const previousTabRef = useRef(activeTab);
 
@@ -144,7 +143,7 @@ export function ClipperHomePage() {
                   </SecondaryMainTitle>
                 </HStack>
                 <Text color={theme.text.muted} maxW="640px">
-                  Create a Clipper project in the desktop app, upload your source video, and resume
+                  Create a Clipper project in the desktop app, open your local source video, and resume
                   trimming, captions, and exports anytime.
                 </Text>
               </VStack>
@@ -154,7 +153,6 @@ export function ClipperHomePage() {
                   justifyContent="flex-start"
                   startIcon={<Plus size={16} />}
                   onClick={onCreateOpen}
-                  disabled={!canCreateProject}
                 >
                   New clip project
                 </OutlinedActionButton>
