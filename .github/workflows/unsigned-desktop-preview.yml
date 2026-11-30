@@ -1,7 +1,7 @@
 name: Unsigned desktop verification build
 on:
   push:
-    branches: [master, fix/export-codec-selection, repair/native-export-frame-source]
+    branches: [master, fix/export-codec-selection, repair/native-export-frame-source, repair/native-export-tracking-regression]
 concurrency:
   group: unsigned-desktop-${{ github.ref }}
   cancel-in-progress: true
@@ -193,11 +193,18 @@ jobs:
           if ((git hash-object $vp9) -ne 'b33c365315bc9b2cf77ae169627858ce5fb6c289') { throw 'VP9 fixture blob hash mismatch' }
           "CLIPPER_UPSTREAM_REORDER_FIXTURE=$avc" >> $env:GITHUB_ENV
           "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> $env:GITHUB_ENV
+      - name: Retrieve pinned moving-subject source image
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'astronaut.png'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/scikit-image/scikit-image/a160f384523ac70173d069954b7084bee79fb68e/skimage/data/astronaut.png' -OutFile $path
+          if ((git hash-object $path) -ne '834cda0012478c5edc8d43bade96d315dedeaab4') { throw 'Subject fixture blob hash mismatch' }
+          "CLIPPER_SUBJECT_FIXTURE=$path" >> $env:GITHUB_ENV
       - name: Verify packaged SELECT and EXPORT with independent frame oracle
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/native-export-proof
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: "native-bframes,native-monotonic,native-direct,native-no-ctts,native-stress,native-avc-fixture,native-vp9-fixture,native-pan,native-subject-follow,native-subject-follow-no-ctts"
         run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

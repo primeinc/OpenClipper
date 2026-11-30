@@ -1,0 +1,44 @@
+// NASA portrait from scikit-image v0.24.0 (pinned blob in CI).
+// The actual WinML detector must discover the moving subject; no crop track is injected.
+// A tiny green marker near the head is the independent pixel-level visibility oracle.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readReferenceVideo } from "./frame-order-fixture.mjs";
+
+function run(args) {
+  const p = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args], { windowsHide: true, maxBuffer: 48*1024*1024 });
+  assert.equal(p.status, 0, p.error?.message ?? p.stderr?.toString());
+  return p.stdout;
+}
+export function makeMovingSubjectVideo(path, image, count) {
+  // 730 px travel exceeds any stationary 9:16 cover crop (405 px).
+  const duration = count/30;
+  run(["-y","-f","lavfi","-i",`color=c=0x606060:s=1280x720:r=30:d=${duration}`,
+    "-loop","1","-framerate","30","-i",image,"-filter_complex",
+    "[1:v]scale=512:512,drawbox=x=212:y=82:w=14:h=14:color=0x00ff00:t=fill[person];[0:v][person]overlay=x='30+730*min(t/9,1)':y=100:shortest=1",
+    "-frames:v",String(count),"-an","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-b_strategy","0","-g","60","-sc_threshold","0",path]);
+}
+export function assertSubjectFollow(path, count, label) {
+  const w=180,h=320;
+  const bytes=run(["-i",path,"-map","0:v:0","-vf",`scale=${w}:${h}`,"-an","-fps_mode","passthrough","-f","rawvideo","-pix_fmt","rgb24","pipe:1"]);
+  assert.equal(bytes.length,count*w*h*3,label+": frame count");
+  const positions=[];
+  for(let i=0;i<count;i++){
+    let sx=0,n=0;
+    const offset=i*w*h*3;
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+      const at=offset+(y*w+x)*3;
+      if(bytes[at+1]>145&&bytes[at+1]>bytes[at]+65&&bytes[at+1]>bytes[at+2]+65){sx+=x+.5;n++;}
+    }
+    positions.push(n>=5?sx/n/w:null);
+  }
+  const observed=positions.filter(x=>x!==null);
+  const safe=observed.filter(x=>x>=.05&&x<=.95);
+  const ref=readReferenceVideo(path,90,160);
+  assert.equal(ref.pts.length,count);
+  assert.ok(ref.pts.every((t,i)=>Math.abs(t-i/30)<.001),label+": presentation timestamps");
+  console.log("SUBJECT_FOLLOW_ORACLE",JSON.stringify({label,frames:count,visible:observed.length,safe:safe.length,first:positions[0],last:positions.at(-1),positions}));
+  assert.ok(safe.length>=count*.9,label+": subject not kept inside moving crop");
+  assert.ok(positions.slice(0,30).some(x=>x!==null)&&positions.slice(-30).some(x=>x!==null),label+": stationary crop cannot retain both endpoints");
+  return {frames:count,visible:observed.length,safe:safe.length,positions};
+}

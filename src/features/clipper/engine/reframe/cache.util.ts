@@ -88,7 +88,7 @@ export function hydrateFaceSampleCache(
 }
 
 export function getClipperDetectorVersion(): string {
-  return "winml-clipper-vision-v1-policy3";
+  return "winml-clipper-vision-v1-presentation-clock";
 }
 
 export function serializeFaceSampleCache(

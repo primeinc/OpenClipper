@@ -7,8 +7,16 @@ import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline, removeCompositionTiming, readReferenceVideo, assertReferenceVideo } from "./frame-order-fixture.mjs";
 
 import { centerAt, makePanVideo, assertPan } from "./pan-fixture.mjs";
+import { makeMovingSubjectVideo, assertSubjectFollow } from "./subject-follow-fixture.mjs";
+
+const LEGACY_ANALYZER = "autoflip-v47-stable-split-panels";
+const LEGACY_DETECTOR = "winml-clipper-vision-v1-policy3";
+const ANALYZER = process.env.CLIPPER_LEGACY_TRACKING_CACHE ? LEGACY_ANALYZER : "autoflip-v48-presentation-clock";
+const DETECTOR = process.env.CLIPPER_LEGACY_TRACKING_CACHE ? LEGACY_DETECTOR : "winml-clipper-vision-v1-presentation-clock";
 
 const CASES = {
+  "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
+  "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
   clean: {},
   "native-bframes": {},
@@ -26,7 +34,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -35,7 +43,15 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const name = "Frame identity desktop acceptance: " + mode;
   const ids = Array.from({ length: frameCount }, (_, i) => i);
   let reference, duration, start, end;
-  if (pan) {
+  if (vision) {
+    assert.ok(process.env.CLIPPER_SUBJECT_FIXTURE, "Missing pinned person image");
+    const pristine = noCtts ? source + ".pristine.mp4" : source;
+    makeMovingSubjectVideo(pristine, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount);
+    if (noCtts) removeCompositionTiming(pristine, source);
+    duration = frameCount / 30;
+    start = 0;
+    end = duration;
+  } else if (pan) {
     makePanVideo(source, frameCount);
     duration = frameCount / 30;
     start = .705;
@@ -64,24 +80,25 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const now = new Date().toISOString();
   const project = {
     id, name, description: null, status: "draft", projectType: "clipper",
-    metadata: { version: 1, stage: "preview", sourceMediaFileId: mediaId, sourceNativePath: source,
+    metadata: { version: 1, stage: vision && !stale ? "analyzing-faces" : "preview", sourceMediaFileId: mediaId, sourceNativePath: source,
       sourceFileName: "numbered." + ext, sourceDuration: duration, sourceWidth: width, sourceHeight: height,
       clipStart: 0, clipEnd: duration, transcribedClipStart: 0, transcribedClipEnd: duration,
-      skipAutoReframing: !(direct || pan), clipSourceMode: "manual", activeClipIndex: 0 },
+      skipAutoReframing: !(direct || pan || vision), detectActiveSpeaker: false, clipSourceMode: "manual", activeClipIndex: 0 },
     createdAt: now, updatedAt: now, user: null, videos: [], storageLocation: "local", localDirectoryPath: null,
   };
   const invoke = (cmd, args) => evaluate(`window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})`);
   const put = (namespace, key, payload) => invoke("local_record_put", { namespace, key, projectId: id, payload });
-  const stepKeys = ["confirm_range", "transcribe", "analyze_faces", "analyze_subjects", "preview_ready"];
+  const seedStale = vision && stale && !process.env.CLIPPER_LEGACY_TRACKING_CACHE;
+  const stepKeys = vision && !seedStale ? ["confirm_range", "transcribe"] : ["confirm_range", "transcribe", "analyze_faces", "analyze_subjects", "preview_ready"];
   const steps = stepKeys.map(stepKey => ({ id: randomUUID(), projectId: id, stepKey, status: "completed",
     progress: 1, startedAt: now, completedAt: now, errorMessage: null,
-    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && (direct || pan) ? { analyzerVersion: "autoflip-v47-stable-split-panels" } : null }));
+    metadata: stepKey === "confirm_range" ? { clipStart: 0, clipEnd: duration } : stepKey === "analyze_subjects" && (direct || pan || seedStale) ? { analyzerVersion: seedStale ? LEGACY_ANALYZER : ANALYZER } : null }));
   const clip = (startSec, endSec) => [{ index: 0, startSec, endSec, segments: [{ orderIndex: 0, startSec, endSec }] }];
   let forbidsBrowser = false;
   try {
     await invoke("local_project_put", { ownerId: "open-clipper-local-workspace-v1", project });
     await put("clipper-pipeline-steps", id, steps);
-    if (direct || pan) {
+    if (direct || pan || seedStale) {
       // Reopen a completed analysis, as a user would. No vision inference is
       // required for the known full-frame viewport on this synthetic source.
       // The packaged renderer still performs the actual crop and encode.
@@ -89,7 +106,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       await invoke("write_clipper_project_data_file", {
         projectId: id, fileName: "face_detections.json",
         contents: JSON.stringify({
-          detectorVersion: "winml-clipper-vision-v1-policy3", engine: "winml",
+          detectorVersion: seedStale ? LEGACY_DETECTOR : DETECTOR, engine: "winml",
           clipStart: 0, clipEnd: duration,
           samples: [{ time: 0, faces: [], frameW: width, frameH: height }],
         }),
@@ -97,7 +114,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       await invoke("write_clipper_project_data_file", {
         projectId: id, fileName: "smart_crop_analysis.json",
         contents: JSON.stringify({
-          renderSchemaVersion: 1, analyzerVersion: "autoflip-v47-stable-split-panels",
+          renderSchemaVersion: 1, analyzerVersion: seedStale ? LEGACY_ANALYZER : ANALYZER,
           modelId: "clipper-vision-v7-yolox-s-yunet-multiscale", engine: "winml",
           clipStart: 0, clipEnd: duration, cameraSmoothing: "smooth",
           layoutTracks: pan ? Object.fromEntries([["16-9", 16/9], ["9-16", 9/16]].map(([aspectId, ratio]) => {
@@ -130,6 +147,22 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       if (!el) return false;
       el.click(); return true;
     })()`);
+    if (vision) {
+      const analysis = await poll("Native WinML and AutoFlip analysis persisted", async () => {
+        const value = JSON.parse(await invoke("read_clipper_project_data_file", { projectId: id, fileName: "smart_crop_analysis.json" }));
+        return value.analyzerVersion === ANALYZER && value.layoutTracks?.["9-16"]?.samples?.length > 2 ? value : false;
+      }, 240000);
+      const face = JSON.parse(await invoke("read_clipper_project_data_file", { projectId: id, fileName: "face_detections.json" }));
+      assert.equal(face.detectorVersion, DETECTOR, "Stale face sample cache reused");
+      assert.ok(face.samples.some(s => s.faces?.length), "Real WinML detected no face in moving fixture");
+      const track = analysis.layoutTracks["9-16"].samples;
+      assert.ok(track.every((s,i) => i === 0 || s.t > track[i-1].t), "Analysis samples not strictly ordered");
+      console.log("VISION_ORACLE", JSON.stringify({ mode, detectorVersion: face.detectorVersion, analyzerVersion: analysis.analyzerVersion, faceSamples: face.samples.length, trackSamples: track.length, first: track[0], last: track.at(-1) }));
+      if (process.env.CLIPPER_DESKTOP_PROOF_DIR) {
+        await mkdir(process.env.CLIPPER_DESKTOP_PROOF_DIR, { recursive: true });
+        await writeFile(join(process.env.CLIPPER_DESKTOP_PROOF_DIR, mode + "-analysis.json"), JSON.stringify({ face, analysis }));
+      }
+    }
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI", mode);
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
@@ -177,7 +210,9 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       const destination = join(directory, id + "-" + record.formatId + ".mp4");
       await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
       let actual, expectedIds, expectedPts;
-      if (pan) {
+      if (vision) {
+        actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId);
+      } else if (pan) {
         expectedIds = ids.filter(i => (i+1)/30 > start && i/30 < end);
         expectedPts = expectedIds.map(i => Math.max(0, i/30-start));
         const [w,h] = record.formatId === "youtube" ? [320,180] : [180,320];
@@ -198,7 +233,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
         await copyFile(destination, join(output, mode + "-" + record.formatId + ".mp4"));
       }
       console.log("PASS packaged SELECT / EXPORT", mode, record.formatId,
-        (reference || pan) ? JSON.stringify(actual) : actual.ids.length + " exact pictures and PTS");
+        (reference || pan || vision) ? JSON.stringify(actual) : actual.ids.length + " exact pictures and PTS");
     }
     if (forbidsBrowser) assert.equal(await evaluate("globalThis.__clipperFault.calls"), 0, "Desktop export used browser video decoder");
     const renderPath = (direct || (pan && forbidsBrowser)) ? await evaluate("({ directCrops: globalThis.__clipperFault.directCrops, canvasFrames: globalThis.__clipperFault.canvasFrames })") : null;

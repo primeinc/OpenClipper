@@ -64,11 +64,19 @@ jobs:
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:EXPECTED_DIGEST) { throw "Packaged artifact digest mismatch" }
           Expand-Archive -Path $zip -DestinationPath $out
           "PREVIEW_OUTPUT=$out" >> $env:GITHUB_ENV
+      - name: Retrieve pinned moving-subject source image
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'astronaut.png'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/scikit-image/scikit-image/a160f384523ac70173d069954b7084bee79fb68e/skimage/data/astronaut.png' -OutFile $path
+          if ((git hash-object $path) -ne '834cda0012478c5edc8d43bade96d315dedeaab4') { throw 'Subject fixture blob hash mismatch' }
+          "CLIPPER_SUBJECT_FIXTURE=$path" >> $env:GITHUB_ENV
       - name: Exercise real SELECT and EXPORT with moving crop trajectory
         shell: pwsh
         env:
           CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
-          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-pan
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-pan,native-subject-follow
+          CLIPPER_LEGACY_TRACKING_CACHE: "1"
           CLIPPER_PAN_BASELINE: ${{ matrix.baseline }}
           CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/pan-proof
           EXPECTED_REVISION: ${{ matrix.revision }}
