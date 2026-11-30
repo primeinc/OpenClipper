@@ -66,7 +66,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     metadata: { version: 1, stage: "preview", sourceMediaFileId: mediaId, sourceNativePath: source,
       sourceFileName: "numbered." + ext, sourceDuration: duration, sourceWidth: width, sourceHeight: height,
       clipStart: 0, clipEnd: duration, transcribedClipStart: 0, transcribedClipEnd: duration,
-      skipAutoReframing: !direct, clipSourceMode: "manual", activeClipIndex: 0 },
+      skipAutoReframing: !direct, clipSourceMode: stitch ? "ai" : "manual", activeClipIndex: 0 },
     createdAt: now, updatedAt: now, user: null, videos: [], storageLocation: "local", localDirectoryPath: null,
   };
   const invoke = (cmd, args) => evaluate(`window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})`);
@@ -111,10 +111,20 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       partsOverlay: { enabled: false }, formats: { enabledFormatIds: formatIds, quality: "standard",
         resolutionCap: height === 1080 && width === 1920 ? "1080p" : "720p", encodeAcceleration: "no-preference",
         skipExisting: false }, audio: { mute: false, fadeInSec: 0, fadeOutSec: 0, normalize: false } });
-    await put("clipper-range-words", id, [{ text: "Selected", start, end: Math.min(start + .2, end) },
+    await put("clipper-range-words", id, stitch ? [
+      { text: "Before", start: 0, end: .705 },
+      { text: "First", start: .705, end: 1.295 },
+      { text: "Omitted", start: 1.295, end: 4.105 },
+      { text: "Second", start: 4.105, end: 5.295 },
+      { text: "After", start: 5.295, end: duration },
+    ] : [{ text: "Selected", start, end: Math.min(start + .2, end) },
       { text: "clip", start: Math.max(start, end - .295), end }]);
     await put("clipper-clips", id + ":auto-parts", clip(0, duration));
-    await put("clipper-clips", id + ":manual", clip(start, end));
+    if (stitch) {
+      // The real AI clip restore uses word indices. Adjacent words constrain
+      // padding exactly to the selected intervals, even with an audio envelope.
+      await put("clipper-clips", id + ":ai", [{ index: 0, startSec: start, endSec: end, segments: segments.map((segment, i) => ({ ...segment, wordStartIdx: i * 2 + 1, wordEndIdx: i * 2 + 1 })) }]);
+    } else await put("clipper-clips", id + ":manual", clip(start, end));
     await put("clipper-render-queue", id, { 0: formatIds });
     await evaluate(`(() => { history.pushState({}, "", "/clipper/${id}"); dispatchEvent(new PopStateEvent("popstate")); return location.pathname; })()`);
     const click = (pattern, selector = 'button,[role="button"]') => evaluate(`(() => {
