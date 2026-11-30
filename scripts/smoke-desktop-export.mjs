@@ -16,6 +16,8 @@ const ANALYZER = process.env.CLIPPER_LEGACY_TRACKING_CACHE ? LEGACY_ANALYZER : "
 const DETECTOR = process.env.CLIPPER_LEGACY_TRACKING_CACHE ? LEGACY_DETECTOR : "winml-clipper-vision-v1-presentation-clock";
 
 const CASES = {
+  "native-subject-follow-sar": { vision: true, sar: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
+  "native-subject-follow-rotation": { vision: true, rotated: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow": { vision: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-subject-follow-no-ctts": { vision: true, stale: true, noCtts: true, frameCount: 300, width: 1280, height: 720, formatIds: ["vertical-short"] },
   "native-pan": { pan: true, frameCount: 90, width: 1920, height: 720, formatIds: ["youtube", "vertical-short"] },
@@ -40,7 +42,7 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   const {
     frameCount = 180, bits = 8, width = 1280, height = 720,
     bFrames = 3, formatIds = ["youtube"], noCtts = false, direct = false,
-    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false,
+    fixture, minDistinguishable, pan = false, vision = false, stale = false, sar = false, rangeOffset = 0, fullPreview = false, rotated = false,
   } = scenario;
   const id = randomUUID();
   const mediaId = randomUUID();
@@ -52,8 +54,18 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
   if (vision) {
     assert.ok(process.env.CLIPPER_SUBJECT_FIXTURE, "Missing pinned person image");
     const pristine = noCtts ? source + ".pristine.mp4" : source;
-    makeMovingSubjectVideo(pristine, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount);
-    if (!noCtts) verifySubjectFollowOracle(pristine, directory, frameCount);
+    const original = sar || rotated ? source + ".canonical.mp4" : pristine;
+    makeMovingSubjectVideo(original, process.env.CLIPPER_SUBJECT_FIXTURE, frameCount);
+    if (sar || rotated) {
+      const coded = rotated ? source + ".coded.mp4" : pristine;
+      const encoded=spawnSync("ffmpeg",["-v","error","-y","-i",original,"-vf",sar?"scale=960:720,setsar=4/3":"transpose=clock","-c:v","libx264","-pix_fmt","yuv420p","-bf","3","-g","60","-an",coded],{windowsHide:true});
+      assert.equal(encoded.status,0,encoded.stderr?.toString());
+      if(rotated){
+        const tagged=spawnSync("ffmpeg",["-v","error","-y","-display_rotation","90","-i",coded,"-map","0:v:0","-c","copy",pristine],{windowsHide:true});
+        assert.equal(tagged.status,0,tagged.stderr?.toString());
+      }
+    }
+    if (!noCtts && !sar && !rotated) verifySubjectFollowOracle(pristine, directory, frameCount);
     if (noCtts) removeCompositionTiming(pristine, source);
     duration = frameCount / 30;
     start = 0;
