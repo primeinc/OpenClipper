@@ -1,6 +1,6 @@
 // Real WebCodecs regression smoke, independent of the user's projects and app session.
 // Requires Windows Edge and FFmpeg on PATH. Run: node scripts/smoke-render.mjs
-import { createServer } from "vite";
+import { build, preview } from "vite";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,16 +40,25 @@ try {
   ], { input: raw, windowsHide: true });
   assert.equal(identityFixture.status, 0, identityFixture.stderr?.toString());
   const identityEncoded = (await readFile(identityFile)).toString("base64");
-  server = await createServer({ configFile: resolve("vite.config.ts"), logLevel: "warn", server: { port: 0, strictPort: false, host: "127.0.0.1", hmr: false }, optimizeDeps: { include: ["mediabunny"] } });
-  server.middlewares.use("/__smoke", async (_req, res, next) => {
-    try {
-      // No HMR client: a dependency optimization reload must not interrupt an export.
-      const html = "<!doctype html><title>Clipper WebCodecs smoke</title>";
-      res.setHeader("Content-Type", "text/html");
-      res.end(html);
-    } catch (error) { next(error); }
+  const outDir = join(temporary, "dist");
+  const configFile = resolve("vite.config.ts");
+  await build({
+    configFile,
+    publicDir: false,
+    logLevel: "warn",
+    build: {
+      outDir,
+      emptyOutDir: true,
+      rollupOptions: {
+        input: resolve("scripts/smoke-render-entry.mjs"),
+        output: { entryFileNames: "smoke.js", inlineDynamicImports: true },
+      },
+    },
   });
-  await server.listen();
+  await writeFile(join(outDir, "index.html"),
+    '<!doctype html><title>Clipper WebCodecs smoke</title><script type="module" src="/smoke.js"></script>');
+  server = await preview({ configFile, publicDir: false, build: { outDir },
+    preview: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "warn" });
   const port = server.httpServer.address().port;
   const profile = join(temporary, "edge-profile");
   browser = spawn(process.env.EDGE_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
@@ -95,18 +104,16 @@ try {
   await cdp("Runtime.enable");
   let pageReady = false;
   for (let i = 0; i < 100; i++) {
-    const state = await cdp("Runtime.evaluate", { expression: "location.pathname === '/__smoke' && document.readyState === 'complete'", returnByValue: true });
+    const state = await cdp("Runtime.evaluate", { expression: "document.readyState === 'complete' && !!globalThis.__clipperSmoke", returnByValue: true });
     if (state.result.value) { pageReady = true; break; }
     await delay(100);
   }
-  assert.ok(pageReady, "Smoke page failed to load");
+  assert.ok(pageReady, "Built smoke entry failed to load: " + browserErrors);
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
     console.log("SMOKE", "loading export modules");
-    const { renderClipperFormat } = await import('/src/features/clipper/engine/render/format.util.ts');
-    const { DEFAULT_CLIPPER_SETTINGS } = await import('/src/features/clipper/settings/settings.util.ts');
-    const { exportAudioConfig } = await import('/src/features/clipper/lib/media/video-frame-effect-audio.util.ts');
-    const { Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
-      await import('/node_modules/.vite/deps/mediabunny.js');
+    const { renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig,
+      Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
+      globalThis.__clipperSmoke;
     const bytes = Uint8Array.from(atob(${JSON.stringify(encoded)}), c => c.charCodeAt(0));
     const file = new File([bytes], 'source.mp4', { type: 'video/mp4' });
     const settings = structuredClone(DEFAULT_CLIPPER_SETTINGS);
@@ -262,7 +269,7 @@ try {
   }
   socket?.close();
   if (browser && browser.exitCode === null) browser.kill();
-  await server?.close();
+  if (server) await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
   // Only this script's unique mkdtemp directory is removed.
   await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
