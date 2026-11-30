@@ -27,4 +27,4 @@ const inspect = result => {
 };
 inspect(await build({ logLevel:"warn", build:{write:false}}));
 delete process.env.VITE_APP_PLATFORM;
-inspect(await build({publicDir:false,logLevel:"warn",build:{write:false,rollupOptions:{input:resolve("scripts/smoke-render-entry.mjs"),output:{entryFileNames:"smoke.js",inlineDynamicImports:true}}}}));
+inspect(await build({publicDir:false,logLevel:"warn",build:{write:false,rollupOptions:{input:resolve("scripts/smoke-render-entry.mjs"),output:{entryFileNames:"smoke.js"}}}}));

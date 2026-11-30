@@ -63,7 +63,7 @@ try {
       emptyOutDir: true,
       rollupOptions: {
         input: resolve("scripts/smoke-render-entry.mjs"),
-        output: { entryFileNames: "smoke.js", inlineDynamicImports: true },
+        output: { entryFileNames: "smoke.js" },
       },
     },
   });

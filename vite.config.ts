@@ -81,6 +81,21 @@ function tauriPublicAssetsPlugin(): Plugin {
   };
 }
 
+// Keep large, independently versioned libraries in separate chunks rather than
+// raising Vite's size warning threshold. Rollup includes the static dependencies
+// of the selected foundational media modules in the same chunk.
+function vendorChunk(id: string): string | undefined {
+  const module = id.replaceAll("\\", "/");
+  if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(module)) return "react-runtime";
+  if (/\/node_modules\/(?:framer-motion|motion-dom|motion-utils)\//.test(module)) return "motion";
+  if (/\/node_modules\/(?:@chakra-ui|@ark-ui|@zag-js|@emotion)\//.test(module)) return "ui-system";
+  if (module.includes("/node_modules/zod/")) return "validation";
+  if (/\/node_modules\/mediabunny\/dist\/modules\/src\/(?:sample|codec-data|source|target|reader|writer)\.js$/.test(module)) {
+    return "media-primitives";
+  }
+  return undefined;
+}
+
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig(({ mode, command }) => {
@@ -126,6 +141,7 @@ export default defineConfig(({ mode, command }) => {
       sourcemap: uploadSourceMaps ? "hidden" : false,
       rollupOptions: {
         input: join(rootDir, "index.html"),
+        output: { manualChunks: vendorChunk },
       },
     },
     worker: {
