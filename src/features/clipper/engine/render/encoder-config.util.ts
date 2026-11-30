@@ -25,8 +25,8 @@ export async function resolveClipperEncoderConfig(
   // WebCodecs itself still treats acceleration as a hint, not a physical adapter selector.
   const preferences: readonly ClipperCodecAcceleration[] =
     preference === "no-preference" ? ["no-preference", "prefer-software"] : [preference];
-  for (const hardwareAcceleration of preferences) {
-    for (const profile of ["6400", "4d00", "4200"]) {
+  for (const profile of ["6400", "4d00", "4200"]) {
+    for (const hardwareAcceleration of preferences) {
       signal?.throwIfAborted();
       const config: VideoEncodingConfig = {
         codec: "avc", bitrate, latencyMode: "quality", hardwareAcceleration,
