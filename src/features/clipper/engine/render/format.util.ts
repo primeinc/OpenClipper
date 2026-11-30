@@ -68,16 +68,15 @@ function cropScaleVideoFrame(
   timestamp: number,
   duration: number | undefined,
 ): VideoFrame | null {
-  const codedW = frame.codedWidth;
-  const codedH = frame.codedHeight;
-  // Camera geometry is expressed in display pixels, but VideoFrame's
-  // visibleRect uses coded pixels. Only use the zero-copy crop when those
-  // coordinate spaces coincide; the existing canvas path handles SAR and
-  // non-zero visible origins without changing the camera trajectory.
+  // Camera geometry uses display pixels, whereas visibleRect uses coded
+  // coordinates. A zero-origin visible rectangle can share display coordinates
+  // even when the coded allocation is padded (e.g. 1080 lines in 1088).
+  // Anamorphic and offset-visible frames use the existing canvas path.
   const visible = frame.visibleRect;
   if (!visible || visible.x !== 0 || visible.y !== 0 ||
-      visible.width !== codedW || visible.height !== codedH ||
-      frame.displayWidth !== codedW || frame.displayHeight !== codedH) return null;
+      frame.displayWidth !== visible.width || frame.displayHeight !== visible.height) return null;
+  const codedW = visible.width;
+  const codedH = visible.height;
   let x = Math.max(0, Math.floor(crop.sx));
   let y = Math.max(0, Math.floor(crop.sy));
   let width = evenInt(Math.max(2, Math.floor(crop.sw)));
