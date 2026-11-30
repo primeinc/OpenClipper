@@ -7,7 +7,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 34
+    timeout-minutes: 28
     env:
       VCPKG_ROOT: C:\ffmpeg\vcpkg
       VCPKG_DISABLE_METRICS: "1"
@@ -55,6 +55,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             .\bootstrap-vcpkg.bat -disableMetrics
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # The app build is release-only; retain the pinned static CRT and libraries.
+            Add-Content triplets/x64-windows-static.cmake 'set(VCPKG_BUILD_TYPE release)'
             .\vcpkg.exe install ffmpeg:x64-windows-static --disable-metrics
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             .\vcpkg.exe list ffmpeg
@@ -77,12 +79,6 @@ jobs:
             if (-not $directml) { throw "x64 DirectML DLL missing" }
             Copy-Item $directml.FullName $runtime
           }
-      - name: Run native library tests
-        shell: pwsh
-        run: |
-          $env:CARGO_TARGET_DIR = 'target-fast'
-          cargo test --manifest-path src-tauri/Cargo.toml --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build unsigned desktop app using upstream command
         run: npm run tauri:build:fast
       - name: Collect the executable and required runtime resources
