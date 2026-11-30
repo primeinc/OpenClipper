@@ -1,50 +1,21 @@
-name: Verify packaged app startup and raw artifact transport
+name: Audit the pinned Rust dependency graph
 on:
   push:
     branches: [repair/dependency-lock]
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: resolve-openclipper-lock
   cancel-in-progress: true
 jobs:
-  startup:
-    runs-on: windows-2022
+  audit:
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: "24"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: OpenClipper-unsigned-desktop-preview
-          run-id: 46401812483
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: ${{ runner.temp }}/preview
-          digest-mismatch: error
-      - name: Verify launch of the exact earlier executable
-        run: node scripts/smoke-desktop.mjs "$env:RUNNER_TEMP/preview" e2d5b24473146e2d17e571038d824bf20a041594
-  raw:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
-    steps:
-      - name: Create absolute path fixture
-        run: |
-          printf %s 'native fixture' > "$RUNNER_TEMP/fixture.txt"
-          test -s "$RUNNER_TEMP/fixture.txt"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          path: ${{ runner.temp }}/fixture.txt
-          archive: false
-          if-no-files-found: error
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: fixture.txt
-          path: ${{ runner.temp }}/raw-fixture
-          digest-mismatch: error
-      - name: Verify fixture bytes
-        run: test "$(cat "$RUNNER_TEMP/raw-fixture/fixture.txt")" = 'native fixture'
+      - name: Install pinned RustSec audit tool
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Inspect actual native dependency lock
+        run: cargo audit --file src-tauri/Cargo.lock --deny warnings
