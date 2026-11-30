@@ -2,6 +2,7 @@ import React from "react";
 import { HStack, Text, VStack } from "@chakra-ui/react";
 import type { ClipperCodecAcceleration, ClipperFormatSettings, ClipperQualityPreset, ClipperResolutionCap } from "../../settings/settings.util";
 import { useClipperUi } from "../../shared/use-clipper-ui.hook";
+import { isTauri } from "../../../../shared/utils/platform.util";
 import { SegmentedControl, SettingSection } from "./setting-controls.component";
 
 interface ExportFormatControlsProps {
@@ -38,7 +39,8 @@ export const ExportFormatControls: React.FC<ExportFormatControlsProps> = ({
 
   const codecControls = (
     <>
-      {(["decodeAcceleration", "encodeAcceleration"] as const).map((key) => (
+      {isTauri() && <Text fontSize="xs" color={theme.text.onBrandMuted}>Video decode: Native FFmpeg (software, owned frames)</Text>}
+      {(["decodeAcceleration", "encodeAcceleration"] as const).filter(key => !isTauri() || key === "encodeAcceleration").map((key) => (
         <VStack key={key} align="stretch" gap={1.5} flexShrink={0} minW="220px">
           <Text fontSize={layout === "bar" ? "xs" : "sm"} color={theme.text.onBrandMuted}>
             {key === "decodeAcceleration" ? "Video decode" : "Video encode"} preference

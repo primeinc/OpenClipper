@@ -12,6 +12,9 @@ import {
   VideoSampleSource,
 } from "mediabunny";
 import { createMediabunnyInput } from "../../lib/media/mediabunny-file-source.util";
+import { nativeExportFrames } from "../../lib/media/native-export-frames.util";
+import { getNativeFilePath } from "../../platform/native-source.util";
+import { isTauri } from "../../../../shared/utils/platform.util";
 import {
   createAudioSource,
   FrameCanvasCache,
@@ -215,6 +218,10 @@ export async function renderClipperFormat(
     options.onDiagnostics?.({
       source: { codec: videoTrack.codec, width: videoTrack.codedWidth, height: videoTrack.codedHeight },
     });
+    const nativePath = isTauri() ? getNativeFilePath(trimmedFile) : null;
+    if (isTauri() && !nativePath) throw new Error("Desktop export requires a prepared native media file. Reopen the project and retry.");
+    const videoOrdinal = (await input.getVideoTracks()).indexOf(videoTrack);
+    if (videoOrdinal < 0) throw new Error("Selected video track is missing");
     const audioTrack = (await input.getAudioTracks())[0] ?? null;
     const transcodeAudio = audioTrack != null && (clipWindow != null || audioTrack.codec !== "aac");
     if (audioTrack && transcodeAudio) await assertExportAudioSupported(audioTrack.numberOfChannels);
@@ -247,8 +254,9 @@ export async function renderClipperFormat(
       requestedEncode: encodeAcceleration,
       selectedEncode: encoderConfig.hardwareAcceleration ?? "no-preference",
     };
-    options.onDiagnostics?.({ codecPreferences });
-    clipperLog("render: video codec preferences", codecPreferences);
+    const videoDecoder = nativePath ? "native-ffmpeg" : "webcodecs";
+    options.onDiagnostics?.({ codecPreferences, videoDecoder });
+    clipperLog("render: video codec preferences", { ...codecPreferences, videoDecoder });
 
     const output = new Output({ format, target });
     const videoSource = new VideoSampleSource({
@@ -332,10 +340,13 @@ export async function renderClipperFormat(
     };
 
     const processVideo = async (): Promise<void> => {
-      const sink = new VideoSampleSink(videoTrack, { hardwareAcceleration: decodeAcceleration });
+      const sink = nativePath ? null : new VideoSampleSink(videoTrack, { hardwareAcceleration: decodeAcceleration });
+      const frames = (start: number, end: number) => nativePath
+        ? nativeExportFrames(nativePath, videoOrdinal, start, end, signal)
+        : start === 0 && end === totalDuration && !clipWindow ? sink!.samples() : sink!.samples(start, end);
 
       if (!clipWindow) {
-        for await (const { sample, duration } of videoSamplesWithPresentationDuration(sink.samples(), totalDuration)) {
+        for await (const { sample, duration } of videoSamplesWithPresentationDuration(frames(0, totalDuration), totalDuration)) {
           const t = sample.timestamp;
           try {
             throwIfAborted(signal);
@@ -353,7 +364,7 @@ export async function renderClipperFormat(
       for (const segment of clipWindow.segments) {
         const { startSec: segStart, endSec: segEnd } = segment;
 
-        for await (const { sample, duration } of videoSamplesWithPresentationDuration(sink.samples(segStart, segEnd), segEnd)) {
+        for await (const { sample, duration } of videoSamplesWithPresentationDuration(frames(segStart, segEnd), segEnd)) {
           if (signal.aborted) { sample.close(); throwIfAborted(signal); }
 
           const t = sample.timestamp;

@@ -1,6 +1,7 @@
 //! FFmpeg frame decode helpers for the WinML pipeline.
 
 use ffmpeg_next as ffmpeg;
+#[cfg(windows)]
 use image::{imageops, ImageBuffer, Rgb};
 
 use super::vision_logic::Rotation;
@@ -46,6 +47,7 @@ pub(crate) fn stream_rotation(stream: &ffmpeg::Stream<'_>) -> Rotation {
         .unwrap_or(Rotation::R0)
 }
 
+#[cfg(windows)]
 pub(crate) fn copy_rgb(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> Vec<u8> {
     let row_bytes = width as usize * 3;
     let mut output = vec![0u8; row_bytes * height as usize];
@@ -56,6 +58,7 @@ pub(crate) fn copy_rgb(frame: &ffmpeg::frame::Video, width: u32, height: u32) ->
     output
 }
 
+#[cfg(windows)]
 pub(crate) fn rotate_rgb(
     data: Vec<u8>,
     width: u32,
@@ -79,6 +82,7 @@ pub(crate) fn rotate_rgb(
     (rotated.into_raw(), out_width, out_height)
 }
 
+#[cfg(windows)]
 pub(crate) fn scaler_dimensions_for_long_edge(
     source_width: u32,
     source_height: u32,
@@ -91,6 +95,7 @@ pub(crate) fn scaler_dimensions_for_long_edge(
     (width, height)
 }
 
+#[cfg(windows)]
 pub(crate) fn sample_due(timestamp: f64, next_sample: &mut f64, samples_per_second: f64) -> bool {
     if timestamp + 0.001 < *next_sample {
         return false;

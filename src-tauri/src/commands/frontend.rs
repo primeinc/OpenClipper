@@ -5,10 +5,12 @@ use tauri::State;
 pub fn frontend_ready(
     session_id: String,
     jobs: State<'_, NativeJobRegistry>,
+    streams: State<'_, crate::commands::clipper::export_frames::ExportFrameStreams>,
 ) -> Result<(), String> {
     log::info!(target: "frontend", "frontend_ready received; session_id={session_id}");
     let retired = jobs.activate_session(&session_id)?;
     let _ = retired;
+    streams.retire_other_sessions(&session_id)?;
     Ok(())
 }
 

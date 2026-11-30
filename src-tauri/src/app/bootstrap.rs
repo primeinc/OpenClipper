@@ -29,6 +29,7 @@ pub fn run() {
     };
     protocols::register(builder)
         .manage(NativeJobRegistry::default())
+        .manage(crate::commands::clipper::export_frames::ExportFrameStreams::default())
         .manage(crate::commands::app_updates::PendingUpdate(Mutex::new(None)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
