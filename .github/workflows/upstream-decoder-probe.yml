@@ -41,3 +41,17 @@ jobs:
             grep -n -A10 -B3 'insertSorted(this.inputTimestamps' "$RUNNER_TEMP/media-probe-$version/node_modules/mediabunny/dist/modules/src/media-sink.js"
             grep -n -A12 -B4 'await Promise.all(this.mergeAlphaPromises)' "$RUNNER_TEMP/media-probe-$version/node_modules/mediabunny/dist/modules/src/media-sink.js"
           done
+      - name: Collect immutable upstream packages and fixture for local differential runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/repro-pack"
+          cd "$RUNNER_TEMP/repro-pack"
+          npm pack --ignore-scripts mediabunny@1.50.8 mediabunny@1.66.2
+          curl --fail --location --retry 2 --max-time 60 'https://raw.githubusercontent.com/Vanilagy/mediabunny/f767b6f60156cf9395844a7774db2396ccc40348/test/public/missing-reorder-metadata-v1.mp4' --output missing-reorder-metadata-v1.mp4
+          test "$(git hash-object missing-reorder-metadata-v1.mp4)" = 71c4d57885045a8d1c1aa17ffdc097b7e6277c8f
+          sha256sum *.tgz *.mp4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: upstream-repro-pack
+          path: ${{ runner.temp }}/repro-pack
+          if-no-files-found: error
+          retention-days: 7
