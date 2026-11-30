@@ -98,6 +98,20 @@ try {
     }
     return false;
   }, 90000);
+  // The real SQLite-backed IPC is exercised too, so dependency upgrades
+  // cannot be accepted on a UI-only startup check.
+  const invokeDb = (command, args) => evaluate(webview,
+    "(async()=>await window.__TAURI__.core.invoke(" + JSON.stringify(command) + "," + JSON.stringify(args) + "))()");
+  const namespace = "ci-native-smoke-" + process.env.GITHUB_RUN_ID;
+  const key = "payload";
+  const payload = { label: "SQLite JSON roundtrip", count: 17, nested: { enabled: true } };
+  try {
+    await invokeDb("local_record_put", { namespace, key, projectId: null, payload });
+    assert.deepEqual(await invokeDb("local_record_get", { namespace, key }), payload);
+    await invokeDb("local_record_delete", { namespace, key });
+    assert.equal(await invokeDb("local_record_get", { namespace, key }), null);
+    console.log("PASS packaged SQLite record write/read/delete");
+  } finally { await invokeDb("local_record_delete", { namespace, key }); }
   // Same B-frame boundary matrix as the native unit test, now through the
   // packaged Windows executable's actual IPC command and independent decoder.
   const fixtureDir = await mkdtemp(join(tmpdir(), "clipper-native-ipc-"));
