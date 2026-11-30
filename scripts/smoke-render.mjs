@@ -195,7 +195,7 @@ try {
   const result = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
     console.log("SMOKE", "loading export modules");
     const { runRenderClipJob, renderClipperFormat, DEFAULT_CLIPPER_SETTINGS, exportAudioConfig, CLIPPER_FORMAT_DEFS,
-      Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output } =
+      Input, BlobSource, ALL_FORMATS, AudioSample, AudioSampleSource, BufferTarget, Mp4OutputFormat, Output, VideoSampleSink } =
       globalThis.__clipperSmoke;
     const bytes = Uint8Array.from(atob(${JSON.stringify(encoded)}), c => c.charCodeAt(0));
     const file = new File([bytes], 'source.mp4', { type: 'video/mp4' });
@@ -252,6 +252,22 @@ try {
             ? new File([Uint8Array.from(atob(${JSON.stringify(longEncoded)}), c => c.charCodeAt(0))],
               "frame-identity-long.mp4", { type: "video/mp4" })
             : identitySource;
+      let sourceTimeline = null;
+      if (scenario === "upstream-vp9") {
+        const sourceInput = new Input({ source: new BlobSource(source), formats: ALL_FORMATS });
+        try {
+          const track = await sourceInput.getPrimaryVideoTrack();
+          const decodeSamples = async (...args) => {
+            const values = [];
+            for await (const sample of new VideoSampleSink(track, { hardwareAcceleration: decode }).samples(...args)) {
+              values.push([sample.timestamp, sample.duration]);
+              sample.close();
+            }
+            return values;
+          };
+          sourceTimeline = { full: await decodeSamples(), window: await decodeSamples(${JSON.stringify(upstreamVp9Reference?.start ?? 0)}, ${JSON.stringify(upstreamVp9Reference?.end ?? 0)}) };
+        } finally { sourceInput.dispose(); }
+      }
       const identityResult = await renderClipperFormat(source, formatDef, {
         ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: scenario !== "long-direct",
       }, {
@@ -265,7 +281,7 @@ try {
         onDiagnostics: d => identityDiagnostics.push(d),
       });
       if (identityResult.kind !== 'disk-encoded') throw new Error('Stream export did not finalize');
-      return { formatId: formatDef.id, decode, encode, scenario, mp4Bytes: Array.from(diskBytes),
+      return { formatId: formatDef.id, decode, encode, scenario, sourceTimeline, mp4Bytes: Array.from(diskBytes),
         framePaths: [...new Set(identityDiagnostics.flatMap(d => d.sample?.path ? [d.sample.path] : []))],
         codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences };
     };
@@ -438,7 +454,9 @@ try {
     delete order.mp4Bytes;
     // Decode the exported MP4 independently, not with the library under test.
     if (order.scenario === "upstream-vp9") {
-      order.reference = assertReferenceVideo(readReferenceVideo(file, 320, 180), upstreamVp9Reference, label);
+      const actual = readReferenceVideo(file, 320, 180);
+      console.log("VP9 DIAG", JSON.stringify({ label, expected: { pts: upstreamVp9Reference.pts, start: upstreamVp9Reference.start, end: upstreamVp9Reference.end }, actual: actual.pts, sourceTimeline: order.sourceTimeline }));
+      order.reference = assertReferenceVideo(actual, upstreamVp9Reference, label);
     } else if (order.scenario === "upstream-avc") {
       order.reference = assertReferenceVideo(readReferenceVideo(file), upstreamReference, label);
     } else {
