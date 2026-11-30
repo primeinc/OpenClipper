@@ -16,7 +16,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   const source = join(directory, id + "-numbered.mp4");
   const destination = join(directory, id + "-exported.mp4");
   const ids = Array.from({ length: 180 }, (_, i) => i);
-  makeIdentityVideo(source, ids);
+  makeIdentityVideo(source, ids, { bFrames: mode === "native-monotonic" ? 0 : 3 });
   assertFrameTimeline(readFrameTimeline(source, 8), ids, ids.map(i => i / 30), "desktop fixture");
   const now = new Date().toISOString();
   const project = {
@@ -57,7 +57,19 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI");
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
-    if (mode !== "clean") {
+    if (mode.startsWith("native-")) {
+      // Stronger than the old injected picture: a WebCodecs decoder must not
+      // participate at all in a desktop export. Any construction is a failure.
+      await evaluate(`(() => {
+        const NativeDecoder = globalThis.VideoDecoder;
+        const state = { calls: 0, restore: () => { globalThis.VideoDecoder = NativeDecoder; } };
+        globalThis.__clipperFault = state;
+        globalThis.VideoDecoder = class extends NativeDecoder {
+          constructor(init) { state.calls++; throw new Error("Browser video decoder used by native export"); }
+        };
+        return true;
+      })()`);
+    } else if (mode !== "clean") {
       // Read the actual future source picture using the independent decoder,
       // rather than relying on canvas access to the native asset URL.
       const futureMode = mode.endsWith("-future") || terminalMode;
@@ -173,6 +185,10 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       }));
     } else {
       assertFrameTimeline(actual, selected, expectedPts, "packaged SELECT / EXPORT " + mode);
+      if (mode.startsWith("native-")) {
+        assert.equal(await evaluate("globalThis.__clipperFault.calls"), 0, "Desktop export used browser video decoder");
+        console.log("PASS desktop export uses owned native FFmpeg pictures exclusively");
+      }
       if (mode.startsWith("recover-")) {
         const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
         assert.equal(fault.injected, true);
@@ -188,7 +204,7 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
       await writeFile(join(output, mode + ".json"), JSON.stringify({
         expectedIds: selected, actualIds: actual.ids, expectedPts, actualPts: actual.timestamps,
         exportedFiles: mp4Files, persistedExports: persisted.length,
-        fault: mode === "clean" ? null : await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})"),
+        fault: mode === "clean" ? null : mode.startsWith("native-") ? await evaluate("({calls: __clipperFault.calls})") : await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})"),
       }, null, 2));
     }
   } catch (error) {

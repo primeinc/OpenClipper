@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master, repair/export-temporal-order]
+    branches: [master, repair/export-temporal-order, repair/native-export-frame-source]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -114,7 +114,7 @@ jobs:
       - name: Install native test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg clang libclang-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev
+          sudo apt-get install -y --no-install-recommends ffmpeg clang libclang-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
       - name: Test the native packet-copy implementation
         shell: bash
         run: |
@@ -137,6 +137,44 @@ jobs:
           cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib
           cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib packet_copy_retains_reordered_frames_and_audio_at_range_end -- --ignored --nocapture
           CLIPPER_NATIVE_TRIM_FIXTURE_DIR="$RUNNER_TEMP/native-trim-handoff" cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib export_native_trim_handoff_fixture -- --ignored --nocapture
+      - name: Test production native export frame source
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/clipper-native-frames/src"
+          cat > "$RUNNER_TEMP/clipper-native-frames/Cargo.toml" <<EOF
+          [package]
+          name = "clipper-native-frames-test"
+          version = "0.0.0"
+          edition = "2021"
+          [lints.rust]
+          warnings = "deny"
+          [dependencies]
+          ffmpeg-next = { git = "https://github.com/zmwangx/rust-ffmpeg.git", rev = "686fda20882c930b6092cf970c68e66cc94cdd8b", default-features = false, features = ["format", "software-scaling"] }
+          ffmpeg-sys-next = { version = "=8.1.0", default-features = false }
+          image = { version = "=0.25.10", default-features = false }
+          serde = { version = "=1.0.228", features = ["derive"] }
+          EOF
+          cat > "$RUNNER_TEMP/clipper-native-frames/src/lib.rs" <<EOF
+          #[allow(dead_code)]
+          mod video {
+              pub mod smart_crop {
+                  pub mod vision_logic {
+                      #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/smart_crop/vision_logic/types.rs"]
+                      mod types;
+                      pub use types::Rotation;
+                  }
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/smart_crop/decode.rs"]
+                  pub mod decode;
+              }
+              pub mod ffmpeg {
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/frames.rs"]
+                  pub mod frames;
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/export_frames.rs"]
+                  pub mod export_frames;
+              }
+          }
+          EOF
+          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-frames/Cargo.toml" --lib native_export_preserves_every_picture_across_gop_seeks -- --ignored --nocapture
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-trim-handoff

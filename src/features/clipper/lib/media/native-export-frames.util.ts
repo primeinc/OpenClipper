@@ -7,9 +7,9 @@ const PIXEL_FORMATS: readonly VideoSamplePixelFormat[] = [
   "I420", "I420P10", "I420P12", "I422", "I422P10", "I422P12", "I444", "I444P10", "I444P12", "RGBA",
 ];
 // FFmpeg n8.1.2 libavutil/pixfmt.h CICP values. Unknown metadata remains unspecified.
-const PRIMARIES: Record<number, VideoColorPrimaries> = { 1: "bt709", 5: "bt470bg", 6: "smpte170m", 9: "bt2020", 12: "smpte432" };
-const TRANSFER: Record<number, VideoTransferCharacteristics> = { 1: "bt709", 6: "smpte170m", 8: "linear", 13: "iec61966-2-1", 16: "pq", 18: "hlg" };
-const MATRIX: Record<number, VideoMatrixCoefficients> = { 0: "rgb", 1: "bt709", 5: "bt470bg", 6: "smpte170m", 9: "bt2020-ncl" };
+const PRIMARIES: Partial<Record<number, VideoColorPrimaries>> = { 1: "bt709", 5: "bt470bg", 6: "smpte170m" };
+const TRANSFER: Partial<Record<number, VideoTransferCharacteristics>> = { 1: "bt709", 6: "smpte170m", 13: "iec61966-2-1" };
+const MATRIX: Partial<Record<number, VideoMatrixCoefficients>> = { 0: "rgb", 1: "bt709", 5: "bt470bg", 6: "smpte170m" };
 
 export function parseNativeExportFrame(buffer: ArrayBuffer, expectedSequence: number): VideoSample {
   if (buffer.byteLength < HEADER_BYTES) throw new Error("Truncated native export frame");

@@ -93,11 +93,11 @@ impl PicturePacker {
 
     fn pack_rgba(&mut self, frame: &Video, display_width: u32, out: &mut Vec<u8>) -> Result<(u32, u32, u32, u32, u32, u32, bool), String> {
         let (width, height) = (frame.width(), frame.height());
-        let scaler = self.scaler.get_or_insert(
-            Scaler::get(frame.format(), width, height, Pixel::RGBA, width, height, Flags::BILINEAR)
-                .map_err(|e| format!("Cannot convert decoded video picture: {e}"))?,
-        );
-        scaler.cached(frame.format(), width, height, Pixel::RGBA, width, height, Flags::BILINEAR);
+        if self.scaler.as_ref().is_none_or(|scaler| scaler.input().format != frame.format() || scaler.input().width != width || scaler.input().height != height) {
+            self.scaler = Some(Scaler::get(frame.format(), width, height, Pixel::RGBA, width, height, Flags::BILINEAR)
+                .map_err(|e| format!("Cannot convert decoded video picture: {e}"))?);
+        }
+        let scaler = self.scaler.as_mut().ok_or("Missing video picture scaler")?;
         let mut rgba = Video::empty();
         scaler.run(frame, &mut rgba).map_err(|e| format!("Cannot convert decoded video picture: {e}"))?;
         if self.rotation == Rotation::R0 {
@@ -208,6 +208,7 @@ pub(crate) fn decode_export_frames(
         return Err("Invalid native export frame window".into());
     }
     check_cancel(cancel)?;
+    if !path.is_absolute() || !path.is_file() { return Err("Export source must be an existing local file".into()); }
     ensure_ffmpeg_init()?;
     let mut input = ffmpeg::format::input(path).map_err(|e| format!("Cannot open export video: {e}"))?;
     // The ordinal matches Input.getVideoTracks() in the prepared container,
@@ -253,4 +254,75 @@ pub(crate) fn decode_export_frames(
     }
     check_cancel(cancel)?;
     window.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, process::Command, time::{SystemTime, UNIX_EPOCH}};
+    struct FixtureDir(std::path::PathBuf);
+    impl Drop for FixtureDir {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn word(bytes: &[u8], index: usize) -> u32 {
+        u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
+    }
+
+    fn timestamp(bytes: &[u8]) -> f64 {
+        f64::from_le_bytes(bytes[48..56].try_into().unwrap())
+    }
+
+    fn identity(bytes: &[u8]) -> u32 {
+        assert_eq!(word(bytes, 6), 1, "expected packed I420");
+        let w = word(bytes, 2) as usize;
+        let h = word(bytes, 3) as usize;
+        assert_eq!(bytes.len(), HEADER_BYTES + w * h * 3 / 2);
+        (0..8).map(|bit| {
+            let x = (2 * bit + 1) * w / 16;
+            if bytes[HEADER_BYTES + h / 2 * w + x] > 128 { 1 << bit } else { 0 }
+        }).sum()
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and libx264 on PATH"]
+    fn native_export_preserves_every_picture_across_gop_seeks() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-native-frames-{nonce}")));
+        fs::create_dir_all(&dir.0).unwrap();
+        let raw = dir.0.join("source.gray");
+        let mut pixels = Vec::with_capacity(320 * 180 * 180);
+        for id in 0..180u32 {
+            for _ in 0..180 {
+                for x in 0..320 { pixels.push(if id & (1 << (x / 40)) != 0 { 235u8 } else { 16u8 }); }
+            }
+        }
+        fs::write(&raw, pixels).unwrap();
+        for b_frames in ["0", "3"] {
+            let source = dir.0.join(format!("source-{b_frames}.mp4"));
+            let status = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "320x180", "-r", "30", "-i"])
+                .arg(&raw).args(["-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", b_frames, "-b_strategy", "0", "-g", "60", "-sc_threshold", "0"])
+                .arg(&source).status().unwrap();
+            assert!(status.success());
+            for (start, end, first, stop) in [(0.0, 6.0, 0, 180), (0.705, 5.295, 21, 159), (2.105, 4.495, 63, 135), (5.705, 6.0, 171, 180)] {
+                let mut seen = Vec::new();
+                decode_export_frames(&source, 0, start, end, &AtomicBool::new(false), |bytes| {
+                    assert_eq!(word(&bytes, 1) as usize, seen.len(), "transport sequence");
+                    let id = identity(&bytes);
+                    assert!((timestamp(&bytes) - id as f64 / 30.0).abs() < 0.000001, "picture/PTS mismatch");
+                    seen.push(id);
+                    Ok(())
+                }).unwrap();
+                assert_eq!(seen, (first..stop).collect::<Vec<u32>>(), "B={b_frames}: {start}..{end}");
+            }
+            let cancelled = AtomicBool::new(false);
+            let mut seen = 0;
+            assert!(decode_export_frames(&source, 0, 0.0, 6.0, &cancelled, |_| {
+                seen += 1;
+                if seen == 3 { cancelled.store(true, Ordering::Release); }
+                Ok(())
+            }).unwrap_err().contains("cancelled"));
+            assert_eq!(seen, 3);
+        }
+    }
 }

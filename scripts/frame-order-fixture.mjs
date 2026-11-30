@@ -11,7 +11,7 @@ function ffmpeg(args, options = {}) {
   return p.stdout;
 }
 
-export function makeIdentityVideo(path, ids, { bits = 8, width = 1280, height = 720 } = {}) {
+export function makeIdentityVideo(path, ids, { bits = 8, width = 1280, height = 720, bFrames = 3 } = {}) {
   const w = 320, h = 180;
   assert.ok(ids.every(id => Number.isInteger(id) && id >= 0 && id < 2 ** bits));
   const raw = Buffer.alloc(w * h * ids.length);
@@ -22,7 +22,7 @@ export function makeIdentityVideo(path, ids, { bits = 8, width = 1280, height = 
   }
   ffmpeg(["-f", "rawvideo", "-pix_fmt", "gray", "-s", `${w}x${h}`, "-r", "30",
     "-i", "pipe:0", "-an", "-vf", `scale=${width}:${height}:flags=neighbor`,
-    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "3", "-b_strategy", "0",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", String(bFrames), "-b_strategy", "0",
     "-g", "60", "-sc_threshold", "0", path], { input: raw });
 }
 
