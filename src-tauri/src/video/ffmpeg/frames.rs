@@ -270,6 +270,16 @@ mod shot_boundary_tests {
     }
 
     #[test]
+    fn identical_frames_do_not_fire_with_adaptive_rule_enabled() {
+        let mut detector = AutoFlipShotBoundaryDetector::for_sample_rate(30.0).with_frame_size(8, 8);
+        let hist = solid_hist(2, 2);
+        let rgb = solid_rgb(8, 8, 40, 40, 40);
+        for index in 0..20 {
+            assert!(!detector.push(index as f64 / 30.0, hist, rgb.clone()));
+        }
+    }
+
+    #[test]
     fn identical_frames_do_not_fire() {
         let mut detector = AutoFlipShotBoundaryDetector::for_sample_rate(30.0);
         let hist = solid_hist(2, 2);
@@ -467,9 +477,17 @@ mod studio_boundary_tests {
             .output()
             .unwrap();
         assert!(fixture.status.success(), "{}", String::from_utf8_lossy(&fixture.stderr));
-        extract_clipper_segment_to_path_blocking(
-            source.to_string_lossy().into_owned(), 0.0, 0.495, &dir.join("native-trim.mp4"),
+        let bytes = extract_clipper_segment_blocking(
+            source.to_string_lossy().into_owned(), 0.0, 0.495,
         ).unwrap();
+        std::fs::write(dir.join("native-trim.mp4"), bytes).unwrap();
+    }
+
+    #[test]
+    fn decoder_restarts_only_at_a_keyframe() {
+        assert!(!should_decode_video_packet(false, false));
+        assert!(should_decode_video_packet(true, false));
+        assert!(should_decode_video_packet(false, true));
     }
 
     #[test]
