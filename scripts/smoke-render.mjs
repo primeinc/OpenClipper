@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createServer as createTcpServer } from "node:net";
+import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 
 const temporary = await mkdtemp(join(tmpdir(), "clipper-webcodecs-"));
@@ -76,19 +76,28 @@ try {
   const webviewHost = process.env.CLIPPER_WEBVIEW2_SMOKE_HOST;
   const url = `http://127.0.0.1:${port}/__smoke`;
   let debugPort;
+  let hostReady = false;
+  let sequence = 0;
+  const requests = new Map();
+  const handleResponse = (message) => {
+    const pending = requests.get(message.id);
+    if (pending) { requests.delete(message.id); pending(message); }
+    if (message.method === "Runtime.consoleAPICalled" && message.params.args[0]?.value === "SMOKE") {
+      console.log("SMOKE", ...message.params.args.slice(1).map(arg => arg.value ?? arg.description));
+    }
+  };
   if (webviewHost) {
-    // A test-only CDP port, bound to loopback, for the real WebView2 runtime.
-    const tcp = createTcpServer();
-    await new Promise((resolve, reject) => {
-      tcp.once("error", reject);
-      tcp.listen(0, "127.0.0.1", resolve);
-    });
-    debugPort = tcp.address().port;
-    await new Promise((resolve, reject) => tcp.close(error => error ? reject(error) : resolve()));
-    browser = spawn(webviewHost, [url, profile, String(debugPort)], {
+    // Use WebView2's own CallDevToolsProtocolMethodAsync API instead of
+    // exposing a debugging port or guessing a Chromium target's type/URL.
+    browser = spawn(webviewHost, [url, profile], {
       windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
-    browser.stdout.on("data", chunk => process.stdout.write(chunk));
+    const lines = createInterface({ input: browser.stdout });
+    lines.on("line", line => {
+      if (line === "WEBVIEW2_READY") hostReady = true;
+      else if (line.startsWith("CDP ")) handleResponse(JSON.parse(line.slice(4)));
+      else console.log(line);
+    });
   } else {
     browser = spawn(process.env.EDGE_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
       "--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync",
@@ -101,43 +110,40 @@ try {
   let target;
   for (let i = 0; i < 150; i++) {
     if (browser.exitCode !== null) throw new Error("Browser host exited: " + browserErrors);
-    try {
-      if (!debugPort) debugPort = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
-      if (webviewHost) {
-        const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
-        target = targets.find(t => t.type === "page" && t.url === url && t.webSocketDebuggerUrl);
-      } else if (debugPort) {
-        target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(url)}`, { method: "PUT", signal: AbortSignal.timeout(1000) })).json();
-      }
-      if (target?.webSocketDebuggerUrl) break;
-    } catch { /* Wait for the isolated browser target to become available. */ }
+    if (webviewHost) {
+      if (hostReady) break;
+    } else {
+      try {
+        if (!debugPort) debugPort = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
+        if (debugPort) {
+          target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(url)}`, { method: "PUT", signal: AbortSignal.timeout(1000) })).json();
+        }
+        if (target?.webSocketDebuggerUrl) break;
+      } catch { /* Wait for the isolated Edge target. */ }
+    }
     await delay(200);
   }
-  assert.ok(target?.webSocketDebuggerUrl, "Browser did not start its isolated debugging session: " + browserErrors);
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((r, reject) => { socket.addEventListener("open", r, { once: true }); socket.addEventListener("error", reject, { once: true }); });
-  let sequence = 0;
-  const requests = new Map();
-  socket.addEventListener("message", (event) => {
-    const message = JSON.parse(event.data);
-    const pending = requests.get(message.id);
-    if (pending) { requests.delete(message.id); pending(message); }
-    if (message.method === "Inspector.targetCrashed") console.error("Edge renderer crashed", browserErrors);
-    if (message.method === "Runtime.consoleAPICalled" && message.params.args[0]?.value === "SMOKE") {
-      console.log("SMOKE", ...message.params.args.slice(1).map(arg => arg.value ?? arg.description));
-    }
-  });
+  if (webviewHost) {
+    assert.ok(hostReady, "WebView2 did not complete navigation: " + browserErrors);
+  } else {
+    assert.ok(target?.webSocketDebuggerUrl, "Browser did not start its isolated debugging session: " + browserErrors);
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((r, reject) => { socket.addEventListener("open", r, { once: true }); socket.addEventListener("error", reject, { once: true }); });
+    socket.addEventListener("message", event => handleResponse(JSON.parse(event.data)));
+  }
   const cdp = async (method, params = {}) => {
     const id = ++sequence;
-    const response = new Promise((r) => requests.set(id, r));
-    socket.send(JSON.stringify({ id, method, params }));
+    const response = new Promise(r => requests.set(id, r));
+    const message = JSON.stringify({ id, method, params });
+    if (webviewHost) browser.stdin.write(message + "\n");
+    else socket.send(message);
     let timeout;
     let result;
     try {
       result = await Promise.race([response, new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error(`Timed out: ${method}`)), 120_000);
+        timeout = setTimeout(() => reject(new Error(`Timed out: ${method}: ${browserErrors}`)), 120_000);
       })]);
-    } finally { clearTimeout(timeout); }
+    } finally { clearTimeout(timeout); requests.delete(id); }
     if (result.error) throw new Error(JSON.stringify(result.error) + "\n" + browserErrors);
     return result.result;
   };
@@ -339,7 +345,7 @@ try {
   }
   socket?.close();
   if (process.env.CLIPPER_WEBVIEW2_SMOKE_HOST && browser?.stdin?.writable) {
-    browser.stdin.end("close\n");
+    browser.stdin.end();
     for (let i = 0; i < 25 && browser.exitCode === null; i++) await delay(200);
   }
   if (browser && browser.exitCode === null) browser.kill();
