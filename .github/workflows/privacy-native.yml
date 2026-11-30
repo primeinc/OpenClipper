@@ -4,7 +4,7 @@ on:
     branches: [privacy/remove-vendor-surfaces]
     paths: ['.github/workflows/privacy-native.yml']
 concurrency:
-  group: privacy-native-${{ github.ref }}
+  group: privacy-native-${{ github.sha }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -16,7 +16,6 @@ jobs:
       VCPKG_ROOT: C:\ffmpeg\vcpkg
       VCPKG_DISABLE_METRICS: "1"
       VCPKG_BINARY_SOURCES: 'clear;files,C:\ffmpeg\binary-cache,readwrite'
-      OPEN_CLIPPER_SENTRY_UPLOAD: "0"
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -172,4 +171,18 @@ jobs:
           path: ${{ env.PREVIEW_OUTPUT }}
           if-no-files-found: error
           retention-days: 7
-# Exact-head build: model confirmation race fixed and obsolete account source removed.
+      - name: Run native privacy contract and local input tests
+        working-directory: src-tauri
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: target-fast
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+          CARGO_PROFILE_RELEASE_STRIP: "none"
+        run: |
+          $env:PATH = "$env:PREVIEW_OUTPUT;$env:PATH"
+          cargo test --locked --release --lib privacy -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# Exact-revision validation uses cached native dependencies; the older build may finish independently.
