@@ -1,3 +1,4 @@
+import { isLocalDiagnosticsEnabled } from "../../../../shared/utils/local-diagnostics.util";
 import {
   getClipperDetectorVersion,
   hydrateFaceSampleCache,
@@ -114,7 +115,7 @@ export async function runAnalyzeFacesStage(
     reporter.stageDetail("Initializing vision", null);
     let lastNativePhase = "initializing";
 
-    if (!session.faceActionBenchmark) {
+    if (isLocalDiagnosticsEnabled() && !session.faceActionBenchmark) {
       session.faceActionBenchmark = new FaceActionBenchmark();
       session.faceActionBenchmark.setMeta("runId", runId);
       session.faceActionBenchmark.setMeta("projectId", projectId);

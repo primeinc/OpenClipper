@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getLocalDiagnosticReport, isLocalDiagnosticsEnabled, recordLocalDiagnostic, setLocalDiagnosticsEnabled } from "./local-diagnostics.util";
+import { getLocalDiagnosticReport, isLocalDiagnosticsEnabled, recordLocalDiagnostic, setLocalDiagnosticsEnabled, isReplayCaptureEnabled, setReplayCaptureEnabled } from "./local-diagnostics.util";
 
 vi.mock("./platform.util", () => ({ isTauri: () => false }));
-afterEach(async () => { await setLocalDiagnosticsEnabled(false); });
+afterEach(async () => { await setLocalDiagnosticsEnabled(false); await setReplayCaptureEnabled(false); });
 
 describe("session-only local diagnostics", () => {
   it("does not collect anything by default", () => {
@@ -20,4 +20,15 @@ describe("session-only local diagnostics", () => {
     recordLocalDiagnostic("after-revocation");
     expect(JSON.parse(getLocalDiagnosticReport()).events).toEqual([]);
   });
+});
+
+it("keeps replay opt-in independent of general diagnostics", async () => {
+  expect(isReplayCaptureEnabled()).toBe(false);
+  await setLocalDiagnosticsEnabled(true);
+  expect(isReplayCaptureEnabled()).toBe(false);
+  await setReplayCaptureEnabled(true);
+  await setLocalDiagnosticsEnabled(false);
+  expect(isReplayCaptureEnabled()).toBe(true);
+  await setReplayCaptureEnabled(false);
+  expect(isReplayCaptureEnabled()).toBe(false);
 });

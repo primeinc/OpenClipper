@@ -12,6 +12,7 @@ import {
   clipperSmartCropDataRelativePath,
   readClipperSmartCropAnalysis,
   writeClipperFaceActionBenchmark,
+  writeClipperAutoFlipInput,
   writeClipperSmartCropAnalysis,
 } from "../../persistence/project-data-files.util";
 import { clipperLog } from "../../shared/logger.util";
@@ -239,6 +240,9 @@ export async function runAnalyzeSubjectsStage(
     degradedReason,
     enhancedIdentityFusion: true,
   };
+  // The existing writer enforces the session-only replay setting.
+  await writeClipperAutoFlipInput(input.projectId, autoFlipInput).catch(error =>
+    clipperLog("autoflip replay input not written", { error: String(error) }));
   const blob = buildAutoFlipTrack(autoFlipInput);
   blob.engine = "winml";
   blob.analyzerVersion = activeSpeakerAnalyzerVersion(session.detectActiveSpeaker);

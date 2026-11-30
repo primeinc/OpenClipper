@@ -24,3 +24,12 @@ export function clearLocalDiagnostics(): void { events.length = 0; }
 export function getLocalDiagnosticReport(): string {
   return JSON.stringify({ app: "Open Clipper", version: import.meta.env.VITE_APP_VERSION ?? "dev", events }, null, 2);
 }
+
+let replayCapture = false;
+/** Only this explicit session preference enables local replay data. */
+export function isReplayCaptureEnabled(): boolean { return replayCapture; }
+export async function setReplayCaptureEnabled(next: boolean): Promise<void> {
+  if (!next) replayCapture = false;
+  if (isTauri()) await invoke("set_replay_capture_enabled", { enabled: next });
+  replayCapture = next;
+}

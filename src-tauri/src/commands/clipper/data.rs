@@ -137,6 +137,7 @@ pub fn write_clipper_project_data_file(
     file_name: String,
     contents: String,
 ) -> Result<(), String> {
+    crate::commands::frontend::require_diagnostic_write(&file_name)?;
     let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -151,6 +152,7 @@ pub fn write_clipper_project_data_bytes(
     file_name: String,
     contents: Vec<u8>,
 ) -> Result<(), String> {
+    crate::commands::frontend::require_diagnostic_write(&file_name)?;
     let dir = clipper_project_data_dir(&app, &project_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(clipper_project_data_file_path(&app, &project_id, &file_name)?, contents).map_err(|e| e.to_string())
@@ -162,6 +164,7 @@ pub async fn write_clipper_project_data_bytes_at(
     request: Request<'_>,
 ) -> Result<(), String> {
     let (project_id, file_name, position, contents) = raw_positional_write(&request)?;
+    crate::commands::frontend::require_diagnostic_write(&file_name)?;
     write_project_data_file_bytes_at(&app, &project_id, &file_name, position, contents)
 }
 

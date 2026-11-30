@@ -1,10 +1,17 @@
 import React from "react";
 import { Box, Button, HStack, Text, VStack } from "@chakra-ui/react";
-import { clearLocalDiagnostics, getLocalDiagnosticReport, isLocalDiagnosticsEnabled, setLocalDiagnosticsEnabled } from "../../../../shared/utils/local-diagnostics.util";
+import { clearLocalDiagnostics, getLocalDiagnosticReport, isLocalDiagnosticsEnabled, setLocalDiagnosticsEnabled, isReplayCaptureEnabled, setReplayCaptureEnabled } from "../../../../shared/utils/local-diagnostics.util";
 
 export function LocalDiagnosticsSection() {
   const [enabled, setEnabled] = React.useState(isLocalDiagnosticsEnabled);
   const [pending, setPending] = React.useState(false);
+  const [replay, setReplay] = React.useState(isReplayCaptureEnabled);
+  async function toggleReplay(next: boolean) {
+    setPending(true); setNotice("");
+    try { await setReplayCaptureEnabled(next); }
+    catch (error) { setNotice(String(error)); }
+    finally { setReplay(isReplayCaptureEnabled()); setPending(false); }
+  }
   const [report, setReport] = React.useState("");
   const [notice, setNotice] = React.useState("");
   async function toggle(next: boolean) {
@@ -20,6 +27,8 @@ export function LocalDiagnosticsSection() {
         <Text fontSize="xl" fontWeight="semibold">Privacy · Local diagnostics</Text>
         <Text fontSize="sm">Off at every application launch. Enabling collects a bounded in-memory error report and allows local console and native stderr logging. Logs can include local paths or media details. No automatic uploads or session recording. Only share information you have reviewed.</Text>
         <label><input type="checkbox" checked={enabled} disabled={pending} onChange={e => void toggle(e.target.checked)} /> Enable local diagnostics for this session</label>
+        <label><input type="checkbox" checked={replay} disabled={pending} onChange={e => void toggleReplay(e.target.checked)} /> Capture AutoFlip replay inputs for this session</label>
+        <Text fontSize="xs">Off at every launch. Saves face/subject samples, framing and speaker evidence in the project's data folder for offline replay. This is separate from error reports; disabling stops new captures but does not delete existing files. Delete the captured file or project to remove it.</Text>
         <HStack flexWrap="wrap">
           <Button size="sm" disabled={!enabled} onClick={() => setReport(getLocalDiagnosticReport())}>View diagnostic report</Button>
           <Button size="sm" disabled={!enabled} onClick={() => { clearLocalDiagnostics(); setReport(""); }}>Clear report</Button>
