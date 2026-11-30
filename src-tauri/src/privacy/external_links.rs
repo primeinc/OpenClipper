@@ -7,7 +7,7 @@ use url::Url;
 static LINK_EPOCH:AtomicU64=AtomicU64::new(0);
 #[tauri::command]
 pub fn get_external_links_allowed()->bool{LINK_EPOCH.load(Ordering::Acquire)%2==1}
-fn revoke(){let _=LINK_EPOCH.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|Some(n+if n%2==0{2}else{1}));}
+fn revoke(){super::advance_permission_epoch(&LINK_EPOCH,false);}
 #[tauri::command]
 pub async fn set_external_links_allowed(app:AppHandle,allowed:bool)->Result<(),String>{
     if !allowed{revoke();return Ok(());}

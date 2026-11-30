@@ -253,6 +253,8 @@ mod tests {
     async fn native_permits_are_project_provider_purpose_and_revision_bound() {
         let path = std::env::temp_dir().join(format!("cloud-privacy-{}.sqlite3", uuid::Uuid::new_v4()));
         let db = crate::storage::database::connect_database_at_path(path.clone()).await.unwrap();
+        super::super::seed_test_project(&db.database, "p1").await;
+        super::super::seed_test_project(&db.database, "p2").await;
         let mut active = ActivePermissions::default();
         active.keys.insert("groq".into(), "test-key".into());
         let permission = ProjectPermission { enabled: true, remind: true, revision: "r1".into() };

@@ -130,7 +130,7 @@ try {
     const clicked=new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
     try {
       const [native,click]=await Promise.allSettled([
-        invoke(cmd,args,30000).then(value=>({ok:true,value}),error=>({ok:false,error:String(error)})),
+        evaluate(targetUrl,`(async()=>{try{return {ok:true,value:await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})}}catch(error){return {ok:false,error:String(error)}}})()`,45000),
         clicked,
       ]);
       assert.equal(native.status,"fulfilled",String(native.reason));
@@ -139,6 +139,7 @@ try {
       console.log(click.value);
       if(choice==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
       assert.equal(value.ok,false,"Native Cancel did not reject the command");
+      assert.match(value.error,/cancelled|canceled|not enabled/i,"Native Cancel must return an actual cancellation error, not a CDP failure");
       return null;
     } finally { if(dialog.exitCode===null)dialog.kill(); }
   }

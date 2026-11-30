@@ -40,9 +40,20 @@ pub async fn set_model_downloads_allowed(app: AppHandle, allowed: bool) -> Resul
     Ok(())
 }
 fn change_model_download_permission(allowed: bool) {
-    let _ = MODEL_DOWNLOAD_EPOCH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-        Some(if old % 2 == u64::from(allowed) { old + 2 } else { old + 1 })
-    });
+    advance_permission_epoch(&MODEL_DOWNLOAD_EPOCH, allowed);
+}
+
+// Keep the declared Rust 1.91 minimum rather than depending on the recently
+// renamed atomic update method. Every transition invalidates old permits.
+fn advance_permission_epoch(epoch: &AtomicU64, allowed: bool) {
+    let mut old = epoch.load(Ordering::Acquire);
+    loop {
+        let next = old.wrapping_add(if old % 2 == u64::from(allowed) { 2 } else { 1 });
+        match epoch.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return,
+            Err(actual) => old = actual,
+        }
+    }
 }
 
 pub fn begin_model_download() -> Result<ModelDownloadPermit, String> {
@@ -238,6 +249,13 @@ pub async fn authorize_youtube(app: &AppHandle, project_id: &str, cancelled: &Ar
 }
 
 #[cfg(test)]
+async fn seed_test_project(db: &DatabaseConnection, id: &str) {
+    ProjectRepository::put(db, SHARED_WORKSPACE_OWNER_ID, serde_json::json!({
+        "id": id, "name": id, "projectType": "clipper"
+    })).await.unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -266,6 +284,7 @@ mod tests {
     async fn privacy_disabled_revision_invalidates_stale_enable() {
         let path = std::env::temp_dir().join(format!("privacy-revision-{}.sqlite3", uuid::Uuid::new_v4()));
         let db = crate::storage::database::connect_database_at_path(path.clone()).await.unwrap();
+        seed_test_project(&db.database, "project-a").await;
         let previous = get_permission(&db.database, "project-a", "groq").await.unwrap();
         let revoked = ProjectPermission { enabled: false, remind: false, revision: "revoked".into() };
         RecordRepository::put(&db.database, NAMESPACE.into(), key("project-a", "groq").unwrap(), Some("project-a".into()), serde_json::to_value(revoked).unwrap()).await.unwrap();
@@ -280,6 +299,8 @@ mod tests {
     async fn permission_does_not_inherit_between_projects_or_providers() {
         let path = std::env::temp_dir().join(format!("privacy-{}.sqlite3", uuid::Uuid::new_v4()));
         let db = crate::storage::database::connect_database_at_path(path.clone()).await.unwrap();
+        seed_test_project(&db.database, "project-a").await;
+        seed_test_project(&db.database, "project-b").await;
         let permission = ProjectPermission { enabled: true, remind: true, revision: "test".into() };
         RecordRepository::put(&db.database, NAMESPACE.into(), key("project-a", "mcp").unwrap(), Some("project-a".into()), serde_json::to_value(permission).unwrap()).await.unwrap();
         assert!(require_mcp(&db.database, "project-a").await.is_ok());
