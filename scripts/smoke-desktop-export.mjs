@@ -73,6 +73,32 @@ export async function verifyDesktopExport({ evaluate, poll, directory, mode = "c
   try {
     await invoke("local_project_put", { ownerId: "open-clipper-local-workspace-v1", project });
     await put("clipper-pipeline-steps", id, steps);
+    if (direct) {
+      // Reopen a completed analysis, as a user would. No vision inference is
+      // required for the known full-frame viewport on this synthetic source.
+      // The packaged renderer still performs the actual crop and encode.
+      await invoke("ensure_clipper_project_data_dir", { projectId: id });
+      await invoke("write_clipper_project_data_file", {
+        projectId: id, fileName: "face_detections.json",
+        contents: JSON.stringify({
+          detectorVersion: "winml-clipper-vision-v1-policy3", engine: "winml",
+          clipStart: 0, clipEnd: duration,
+          samples: [{ time: 0, faces: [], frameW: width, frameH: height }],
+        }),
+      });
+      await invoke("write_clipper_project_data_file", {
+        projectId: id, fileName: "smart_crop_analysis.json",
+        contents: JSON.stringify({
+          renderSchemaVersion: 1, analyzerVersion: "autoflip-v47-stable-split-panels",
+          modelId: "clipper-vision-v7-yolox-s-yunet-multiscale", engine: "winml",
+          clipStart: 0, clipEnd: duration, cameraSmoothing: "smooth",
+          layoutTracks: { "16-9": { targetAspectRatio: 16 / 9, samples: [
+            { t: 0, mode: "single-crop", viewports: [{ x: 0, y: 0, width: 1, height: 1 }] },
+            { t: duration, mode: "single-crop", viewports: [{ x: 0, y: 0, width: 1, height: 1 }] },
+          ] } },
+        }),
+      });
+    }
     await put("clipper-settings", id, { captions: { enabled: false }, branding: { kind: "off" },
       partsOverlay: { enabled: false }, formats: { enabledFormatIds: formatIds, quality: "standard",
         resolutionCap: height === 1080 && width === 1920 ? "1080p" : "720p", encodeAcceleration: "no-preference",

@@ -335,17 +335,11 @@ pub(crate) fn decode_export_frames(
         input = ffmpeg::format::input(path).map_err(|e| format!("Cannot reopen export video: {e}"))?;
         cadence.map(NominalPictureClock::new).transpose()?
     } else { None };
-    // For a recovered nominal timeline decode from the start: seeking would
-    // lose the identity of the first displayed picture in an open GOP.
-    // Normal media retains the fast preceding-keyframe seek.
-    if start > 0.0 && nominal.is_none() {
-        let target = (start * 1_000_000.0).floor() as i64;
-        if input.seek(target, ..target).is_err() {
-            // Reopen at file start rather than continue with a failed demux seek.
-            input = ffmpeg::format::input(path).map_err(|e| format!("Cannot reopen export video: {e}"))?;
-        }
-        decoder.flush();
-    }
+    // A container keyframe is not necessarily an independently decodable
+    // picture (open GOP recovery points can refer to earlier pictures).
+    // Decode sequentially from the prepared range's beginning, then select
+    // by presentation interval. This retains the picture crossing start.
+    // The decoder remains bounded in memory; there is no full-frame cache.
     let mut window = PresentationWindow {
         start, end, time_base, nominal, packer: PicturePacker { rotation, scaler: None },
         pending: None, sequence: 0, emit: &mut emit,

@@ -249,7 +249,7 @@ async function renderClipJob(
         // The original attempt has already cancelled its muxer and removed
         // its partial sink. Retry once only when automatic decoding selected
         // an unreliable decoder. Explicit codec settings remain explicit.
-        if (!(error instanceof Error) || error.name !== "FrameTimelineError"
+        if (isTauri() || !(error instanceof Error) || error.name !== "FrameTimelineError"
           || frameContext.settings.formats.decodeAcceleration !== "no-preference"
           || options.signal.aborted) throw error;
         reporter.stage("rendering", "Retrying export with software decoding…");
