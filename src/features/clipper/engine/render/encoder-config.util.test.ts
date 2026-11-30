@@ -23,11 +23,11 @@ describe("export encoder preferences", () => {
     expect(canEncode.mock.calls.every(([, cfg]) => cfg?.hardwareAcceleration === "prefer-software")).toBe(true);
   });
 
-  it("tries compatible profiles before automatic software fallback", async () => {
+  it("retains the upstream automatic profile and software fallback order", async () => {
     canEncode.mockImplementation(async (_codec, cfg) => cfg?.hardwareAcceleration === "prefer-software");
     const result = await resolveClipperEncoderConfig(1280, 720, 2_000_000);
     expect(result.hardwareAcceleration).toBe("prefer-software");
     expect(canEncode.mock.calls.map(([, cfg]) => cfg?.hardwareAcceleration))
-      .toEqual(["no-preference", "no-preference", "no-preference", "prefer-software"]);
+      .toEqual(["no-preference", "prefer-software"]);
   });
 });
