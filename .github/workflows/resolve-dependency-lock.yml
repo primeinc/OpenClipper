@@ -1,4 +1,4 @@
-name: Audit the pinned Rust dependency graph
+name: Resolve inherited native security advisories
 on:
   push:
     branches: [repair/dependency-lock]
@@ -8,14 +8,55 @@ concurrency:
   group: resolve-openclipper-lock
   cancel-in-progress: true
 jobs:
-  audit:
+  resolve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install pinned RustSec audit tool
-        run: cargo install cargo-audit --version 0.23.0 --locked
-      - name: Inspect actual native dependency lock
-        run: cargo audit --file src-tauri/Cargo.lock --deny warnings
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+        with:
+          tool: cargo-audit@0.23.0
+          fallback: cargo-install
+      - name: Resolve compatible upgrades only
+        shell: bash
+        working-directory: src-tauri
+        run: |
+          set -uo pipefail
+          groups=(
+            "cookie" "ctutils" "h2" "quinn-proto quinn-udp" "rmcp" "rustls rustls-webpki webpki-root-certs webpki-roots" "url"
+            "arrow arrow-arith arrow-array arrow-buffer arrow-cast arrow-data arrow-ord arrow-row arrow-schema arrow-select arrow-string"
+            "event-listener" "rustix@1.1.4" "tokio" "async-executor" "chacha20@0.10.1"
+            "sqlx sqlx-core sqlx-macros sqlx-macros-core sqlx-mysql sqlx-postgres sqlx-sqlite"
+            "rust_decimal" "tauri-plugin-updater"
+          )
+          for group in "${groups[@]}"; do
+            read -ra packages <<< "$group"
+            args=()
+            for name in "${packages[@]}"; do args+=(-p "$name"); done
+            echo "RESOLVE_GROUP=$group"
+            if cargo update "${args[@]}"; then
+              echo "RESOLVE_OK=$group"
+            else
+              echo "RESOLVE_BLOCKED=$group"
+            fi
+          done
+          cargo metadata --locked --no-deps --format-version 1 >/dev/null
+      - name: Identify reachable Windows package versions
+        working-directory: src-tauri
+        run: |
+          cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build --prefix none --format '{p}' | sort -u > "$RUNNER_TEMP/windows-tree.txt"
+          cat "$RUNNER_TEMP/windows-tree.txt"
+      - name: Re-audit exact lock
+        working-directory: src-tauri
+        run: cargo audit --file Cargo.lock --deny warnings
+      - name: Emit Cargo-generated lock for review
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib, base64
+          encoded = base64.b64encode(pathlib.Path("src-tauri/Cargo.lock").read_bytes()).decode()
+          for i in range(0,len(encoded),4096):
+              print("CARGO_LOCK_CHUNK:"+encoded[i:i+4096])
+          PY
