@@ -1,7 +1,7 @@
 name: Export regression
 on:
   push:
-    branches: [master]
+    branches: [master, repair/export-temporal-order]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -50,6 +50,9 @@ jobs:
           }
           ffmpeg -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prove frame-order oracle rejects premature picture with valid PTS
+        if: ${{ !cancelled() && steps.ffmpeg.outcome == 'success' }}
+        run: node scripts/frame-order-fixture.test.mjs
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         id: handoff
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}

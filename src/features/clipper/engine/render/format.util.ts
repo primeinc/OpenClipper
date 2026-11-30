@@ -299,6 +299,7 @@ export async function renderClipperFormat(
             );
           }
         }
+        const framePath = base ? "direct" : "canvas";
         if (!base) {
           base = renderSizedEffectFrame(
             frame,
@@ -315,7 +316,7 @@ export async function renderClipperFormat(
             duration: outputDuration,
           });
           try {
-            options.onDiagnostics?.({ stage: "encode", sample: { width: outSample.codedWidth, height: outSample.codedHeight } });
+            options.onDiagnostics?.({ stage: "encode", sample: { width: outSample.codedWidth, height: outSample.codedHeight, path: framePath } });
             await encodeBackpressure.run(() => videoSource.add(outSample));
             encodedFrames++;
           } finally {

@@ -5,7 +5,7 @@ import { errorMessageOf, isDiskFullError } from "./disk-full-error.util";
 export interface RenderDiagnostics {
   stage?: "preflight" | "configure" | "encode" | "finalize";
   sourceKind?: "native-path" | "blob";
-  sample?: { width: number; height: number };
+  sample?: { width: number; height: number; path?: "direct" | "canvas" };
   audio?: { sourceSampleRate: number; sourceChannels: number; outputSampleRate: number; outputChannels: number; mode: "copy" | "transcode" };
   source?: { codec: string | null; width: number; height: number };
   encoder?: VideoEncoderConfig;

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
+import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
 
 const temporary = await mkdtemp(join(tmpdir(), "clipper-webcodecs-"));
 const sourceChannels = Number(process.env.SMOKE_CHANNELS || 1);
@@ -50,6 +51,13 @@ try {
   ], { windowsHide: true });
   assert.equal(vfrFixture.status, 0, vfrFixture.stderr?.toString());
   const vfrEncoded = (await readFile(vfrFile)).toString("base64");
+  // Multi-GOP, six-second source with a unique identity in every frame. The
+  // 720p source also exercises the exact-size direct VideoFrame path.
+  const longFile = join(temporary, "frame-identity-long.mp4");
+  const longIds = Array.from({ length: 180 }, (_, i) => i);
+  makeIdentityVideo(longFile, longIds);
+  assertFrameTimeline(readFrameTimeline(longFile, 8), longIds, longIds.map(id => id / 30), "long input fixture");
+  const longEncoded = (await readFile(longFile)).toString("base64");
   const nativeTrimEncoded = process.env.CLIPPER_NATIVE_TRIM_FIXTURE
     ? (await readFile(process.env.CLIPPER_NATIVE_TRIM_FIXTURE)).toString("base64") : null;
   const outDir = join(temporary, "dist");
@@ -185,6 +193,8 @@ try {
       identitySettings.formats.encodeAcceleration = encode;
       identitySettings.partsOverlay.enabled = false;
       const identityDiagnostics = [];
+      const isLong = scenario.startsWith("long-");
+      if (isLong) identitySettings.formats.quality = "standard";
       // Exercise the desktop export muxer, including positional writes and finalization.
       let diskBytes = new Uint8Array();
       const outputSink = new WritableStream({
@@ -203,18 +213,23 @@ try {
         : scenario === "vfr"
           ? new File([Uint8Array.from(atob(${JSON.stringify(vfrEncoded)}), c => c.charCodeAt(0))],
             'frame-identity-vfr.mp4', { type: 'video/mp4' })
-          : identitySource;
+          : isLong
+            ? new File([Uint8Array.from(atob(${JSON.stringify(longEncoded)}), c => c.charCodeAt(0))],
+              "frame-identity-long.mp4", { type: "video/mp4" })
+            : identitySource;
       const identityResult = await renderClipperFormat(source, formatDef, {
-        ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: true,
+        ...context, settings: identitySettings, smartCropAnalysis: null, skipAutoReframing: scenario !== "long-direct",
       }, {
         clipWindow: { segments: scenario === "native" ? [{ startSec: 0, endSec: 0.495 }]
           : scenario === "vfr" ? [{ startSec: 0, endSec: 1.2 }]
+          : isLong ? [{ startSec: 0.705, endSec: 5.295 }]
           : [{ startSec: 0.105, endSec: 0.495 }, { startSec: 0.705, endSec: 1.095 }] },
         outputSink,
         onDiagnostics: d => identityDiagnostics.push(d),
       });
       if (identityResult.kind !== 'disk-encoded') throw new Error('Stream export did not finalize');
       return { formatId: formatDef.id, decode, encode, scenario, mp4Bytes: Array.from(diskBytes),
+        framePaths: [...new Set(identityDiagnostics.flatMap(d => d.sample?.path ? [d.sample.path] : []))],
         codecPreferences: identityDiagnostics.find(d => d.codecPreferences)?.codecPreferences };
     };
     const frameOrders = [];
@@ -229,6 +244,11 @@ try {
       frameOrders.push(await renderIdentity('no-preference', 'no-preference', format, 'native'));
     }
     frameOrders.push(await renderIdentity('no-preference', 'no-preference', format, 'vfr'));
+    for (const scenario of ["long-direct", "long-canvas"]) {
+      for (const preference of ["no-preference", "prefer-software"]) {
+        frameOrders.push(await renderIdentity(preference, preference, format, scenario));
+      }
+    }
     console.log("SMOKE", "memory export and audio checks");
     const diagnostics = [];
     const result = await renderClipperFormat(file, format, context, {
@@ -289,44 +309,26 @@ try {
   const stitchedIds = [...Array.from({ length: 12 }, (_, i) => i + 3), ...Array.from({ length: 12 }, (_, i) => i + 21)];
   assert.equal(value.frameOrders.filter(order => order.scenario === "native").length, nativeTrimEncoded === null ? 0 : 1);
   assert.equal(value.frameOrders.filter(order => order.scenario === "vfr").length, 1);
+  assert.equal(value.frameOrders.filter(order => order.scenario === "long-direct").length, 2);
+  assert.equal(value.frameOrders.filter(order => order.scenario === "long-canvas").length, 2);
   for (const [index, order] of value.frameOrders.entries()) {
+    const isLong = order.scenario.startsWith("long-");
     const expectedIds = order.scenario === "native" ? Array.from({ length: 15 }, (_, i) => i)
       : order.scenario === "vfr" ? Array.from({ length: 36 }, (_, i) => i).filter(i => i % 4 !== 2)
+      : isLong ? Array.from({ length: 138 }, (_, i) => i + 21)
       : stitchedIds;
-    const expectedPts = expectedIds.map(id => order.scenario !== "stitched" ? id / 30
+    const expectedPts = expectedIds.map(id => isLong ? Math.max(0, id / 30 - 0.705)
+      : order.scenario !== "stitched" ? id / 30
       : id < 21 ? Math.max(0, id / 30 - 0.105) : 0.39 + Math.max(0, id / 30 - 0.705));
     const label = `${order.scenario}/${order.formatId}: ${order.decode}/${order.encode}`;
     const file = join(temporary, `identity-export-${index}.mp4`);
     await writeFile(file, Buffer.from(order.mp4Bytes));
     delete order.mp4Bytes;
     // Decode the exported MP4 independently, not with the library under test.
-    const decoded = spawnSync("ffmpeg", [
-      "-hide_banner", "-loglevel", "error", "-i", file, "-map", "0:v:0",
-      "-vf", "scale=320:180", "-f", "rawvideo", "-pix_fmt", "rgb24", "-fps_mode", "passthrough", "pipe:1",
-    ], { maxBuffer: 16 * 1024 * 1024, windowsHide: true });
-    assert.equal(decoded.status, 0, decoded.error?.message ?? decoded.stderr?.toString());
-    const frameSize = 320 * 180 * 3;
-    assert.equal(decoded.stdout.length % frameSize, 0, "Incomplete decoded video frame");
-    order.ids = [];
-    for (let offset = 0; offset < decoded.stdout.length; offset += frameSize) {
-      let id = 0;
-      for (let band = 0; band < 6; band++) {
-        const x = Math.floor((band + 0.5) * 320 / 6);
-        if (decoded.stdout[offset + (90 * 320 + x) * 3] > 128) id |= 1 << band;
-      }
-      order.ids.push(id);
-    }
-    assert.deepEqual(order.ids, expectedIds, `Wrong, missing, repeated, or reordered frame: ${label}`);
-    const probe = spawnSync("ffprobe", [
-      "-v", "error", "-select_streams", "v:0", "-show_frames",
-      "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", file,
-    ], { encoding: "utf8", windowsHide: true });
-    assert.equal(probe.status, 0, probe.error?.message ?? probe.stderr);
-    order.timestamps = JSON.parse(probe.stdout).frames.map(frame => Number(frame.best_effort_timestamp_time));
-    assert.equal(order.timestamps.length, expectedIds.length, label);
-    assert.ok(order.timestamps.every((t, i) => Number.isFinite(t) && (i === 0 || t > order.timestamps[i - 1])), `Non-increasing timestamps: ${label}`);
-    order.timestamps.forEach((t, i) => assert.ok(Math.abs(t - expectedPts[i]) <= 0.001,
-      `Incorrect frame pacing: ${label} frame ${expectedIds[i]} at ${t}, expected ${expectedPts[i]}`));
+    const timeline = readFrameTimeline(file, isLong ? 8 : 6);
+    assertFrameTimeline(timeline, expectedIds, expectedPts, label);
+    Object.assign(order, timeline);
+    if (isLong) assert.deepEqual(order.framePaths, [order.scenario === "long-direct" ? "direct" : "canvas"], label);
     assert.equal(order.codecPreferences?.decode, order.decode);
     assert.equal(order.codecPreferences?.requestedEncode, order.encode);
     if (order.encode === "prefer-software") assert.equal(order.codecPreferences?.selectedEncode, "prefer-software");
