@@ -353,7 +353,7 @@ pub(crate) fn snap_to_keyframe_blocking(file_path: String, start_time: f64) -> R
     }
     ensure_ffmpeg_init()?;
     let mut input =
-        ffmpeg::format::input(&file_path).map_err(|e| format!("Cannot open video: {e}"))?;
+        crate::video::ffmpeg::local_input(&file_path).map_err(|e| format!("Cannot open video: {e}"))?;
     let stream = input
         .streams()
         .best(Type::Video)
@@ -391,7 +391,7 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
     }
     ensure_ffmpeg_init()?;
     let mut input =
-        ffmpeg::format::input(&file_path).map_err(|e| format!("Cannot open video: {e}"))?;
+        crate::video::ffmpeg::local_input(&file_path).map_err(|e| format!("Cannot open video: {e}"))?;
     let mut output =
         ffmpeg::format::output(output_path).map_err(|e| format!("Output error: {e}"))?;
     let mut stream_map = vec![None; input.streams().len()];

@@ -434,7 +434,7 @@ pub fn prepare(
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let destination = directory.join(format!("compatible-{}.mp4", &fingerprint[..24]));
     let partial = directory.join(format!("compatible-{}.part.mp4", uuid::Uuid::new_v4()));
-    let mut input = format::input(&source).map_err(|e| format!("Cannot open source video: {e}"))?;
+    let mut input = crate::video::ffmpeg::local_input(&source).map_err(|e| format!("Cannot open source video: {e}"))?;
     let video_index = input
         .streams()
         .best(Type::Video)
@@ -449,7 +449,7 @@ pub fn prepare(
     };
     let duration = (input.duration() as f64 / 1_000_000.0).max(0.001);
     if destination.is_file() {
-        let cached = format::input(&destination).map_err(|e| e.to_string())?;
+        let cached = crate::video::ffmpeg::local_input(&destination).map_err(|e| e.to_string())?;
         let track = cached
             .streams()
             .best(Type::Video)
@@ -701,7 +701,7 @@ mod tests {
             .to_str()
             .unwrap();
         commit_prepared_range(&directory, name, &repaired.source_revision).unwrap();
-        let reopened = format::input(&source).unwrap();
+        let reopened = crate::video::ffmpeg::local_input(&source).unwrap();
         assert_eq!(
             reopened
                 .streams()
@@ -823,7 +823,7 @@ mod tests {
         let result = prepare(&source, &output, &cancel, |_| Ok(())).unwrap();
         assert_eq!((result.width, result.height), (320, 240));
         assert!(result.has_audio);
-        let input = format::input(&result.file_path).unwrap();
+        let input = crate::video::ffmpeg::local_input(&result.file_path).unwrap();
         let audio = input.streams().best(Type::Audio).unwrap();
         assert_eq!(audio.parameters().id(), codec::Id::AAC);
         let decoder = codec::context::Context::from_parameters(audio.parameters())
