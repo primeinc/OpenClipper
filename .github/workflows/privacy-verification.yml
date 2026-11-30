@@ -14,9 +14,6 @@ jobs:
   frontend:
     runs-on: windows-2022
     timeout-minutes: 15
-    env:
-      OPEN_CLIPPER_SENTRY_UPLOAD: "0"
-      VITE_SENTRY_DSN: ""
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -29,6 +26,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build:tauri
+      - run: node scripts/verify-privacy-boundaries.mjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: privacy-frontend

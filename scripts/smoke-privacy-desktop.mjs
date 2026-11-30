@@ -1,0 +1,198 @@
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+
+if (process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true") {
+  throw new Error("The packaged desktop smoke runs only on an isolated Windows CI runner.");
+}
+const dir = resolve(process.argv[2] ?? "");
+const expected = JSON.parse(await readFile("package.json", "utf8")).version;
+for (const file of ["open-clipper.exe", "open-clipper-mcp.exe", "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_ort.dll", "DirectML.dll"]) {
+  assert((await stat(join(dir, file))).size > 0, "Missing packaged " + file);
+}
+assert.equal((await readFile(join(dir, "source-revision.txt"), "utf8")).trim(), process.argv[3] || process.env.GITHUB_SHA);
+async function freePort() {
+  const server = createServer();
+  await new Promise((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", ok); });
+  const port = server.address().port;
+  await new Promise((ok, fail) => server.close(err => err ? fail(err) : ok()));
+  return port;
+}
+const profile = await mkdtemp(join(tmpdir(), "clipper-webview-smoke-"));
+const httpPort = await freePort();
+let debugPort = await freePort();
+while (debugPort === httpPort) debugPort = await freePort();
+const attempts = [];
+const proxy = createServer(socket => {
+  socket.setTimeout(5000, () => socket.destroy());
+  socket.once("data", bytes => {
+    attempts.push(bytes.toString("utf8").split("\r\n")[0]);
+    socket.end("HTTP/1.1 502 Privacy smoke intentionally denies remote traffic\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
+});
+await new Promise((ok, fail) => { proxy.once("error", fail); proxy.listen(0, "127.0.0.1", ok); });
+const proxyUrl = "http://127.0.0.1:" + proxy.address().port;
+const app = spawn(join(dir, "open-clipper.exe"), [], {
+  cwd: dir,
+  windowsHide: false,
+  env: {
+    ...process.env,
+    OPEN_CLIPPER_MCP_PORT: String(httpPort),
+    WEBVIEW2_USER_DATA_FOLDER: profile,
+    HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl, ALL_PROXY: proxyUrl,
+    NO_PROXY: "localhost,127.0.0.1,tauri.localhost,ipc.localhost,grepcut-media.localhost",
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + debugPort +
+      " --proxy-server=" + proxyUrl + " --proxy-bypass-list=localhost;127.0.0.1;tauri.localhost;ipc.localhost;grepcut-media.localhost",
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let output = "";
+let spawnError;
+app.once("error", error => { spawnError = error; });
+for (const stream of [app.stdout, app.stderr]) stream.on("data", chunk => {
+  output = (output + chunk.toString()).slice(-20000);
+});
+let ws;
+function running() {
+  if (spawnError) throw spawnError;
+  if (app.exitCode !== null || app.signalCode !== null) throw new Error("Packaged executable exited: " + app.exitCode + "/" + app.signalCode);
+}
+async function poll(label, action, timeout = 60000) {
+  const until = Date.now() + timeout;
+  let last;
+  while (Date.now() < until) {
+    running();
+    try { const v = await action(); if (v) return v; } catch (e) { last = e; }
+    await delay(500);
+  }
+  throw new Error(label + " did not become ready", { cause: last });
+}
+async function evaluate(url, expression) {
+  ws = new WebSocket(url);
+  try {
+    await new Promise((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error("CDP connect timeout")), 5000);
+      ws.addEventListener("open", () => { clearTimeout(timer); ok(); }, { once: true });
+      ws.addEventListener("error", () => { clearTimeout(timer); fail(new Error("CDP connect failed")); }, { once: true });
+    });
+    return await new Promise((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error("CDP evaluation timeout")), 5000);
+      ws.addEventListener("message", event => {
+        const message = JSON.parse(event.data);
+        if (message.id !== 1) return;
+        clearTimeout(timer);
+        if (message.error || message.result?.exceptionDetails) fail(new Error(JSON.stringify(message)));
+        else ok(message.result.result.value);
+      });
+      ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    });
+  } finally { ws?.close(); ws = undefined; }
+}
+try {
+  const targetUrl = await poll("Rendered Tauri window and native IPC", async () => {
+    const r = await fetch("http://127.0.0.1:" + debugPort + "/json/list", { signal: AbortSignal.timeout(2000) });
+    const targets = await r.json();
+    for (const target of targets.filter(t => t.type === "page" && t.webSocketDebuggerUrl)) {
+      const actual = await evaluate(target.webSocketDebuggerUrl,
+        "(async()=>({rendered:!!document.getElementById('root')?.childElementCount,version:await window.__TAURI__?.core?.invoke('get_app_version')}))()");
+      if (actual?.rendered && actual.version === expected) {
+        console.log("PASS packaged React UI and native IPC version " + expected + " at " + target.url);
+        return target.webSocketDebuggerUrl;
+      }
+    }
+    return false;
+  }, 90000);
+  const invoke = (cmd, args = {}) => evaluate(targetUrl,
+    `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+  const reject = async (cmd, args = {}, pattern = /disabled|not authorized|privacy/i) => {
+    const result = await evaluate(targetUrl,
+      `(async()=>{try{await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)});return {allowed:true}}catch(e){return {allowed:false,error:String(e)}}})()`);
+    assert.equal(result.allowed, false, cmd + " unexpectedly allowed");
+    assert.match(result.error, pattern, cmd + ": " + result.error);
+  };
+  for (const port of [httpPort, 12742]) {
+    const response = await fetch("http://127.0.0.1:" + port + "/studio-import/health", {signal:AbortSignal.timeout(1000)}).catch(()=>null);
+    assert.equal(response, null, "Unexpected app HTTP listener on port " + port);
+  }
+  console.log("PASS no Studio or MCP HTTP listener");
+  assert.equal(await invoke("is_app_updater_enabled"), false);
+  assert.equal(await invoke("get_model_downloads_allowed"), false);
+  const db = await invoke("local_database_info");
+  assert.match(db.path, /com\.openclipper\.privacy[\\/]clipper\.sqlite3$/i);
+  const id = randomUUID(), id2 = randomUUID();
+  const ownerId = "open-clipper-local-workspace-v1";
+  const now = new Date().toISOString();
+  for (const projectId of [id,id2]) {
+    await invoke("local_project_put", {ownerId, project:{id:projectId,name:"Privacy smoke "+projectId,description:null,status:"draft",projectType:"clipper",metadata:{version:1,stage:"upload"},createdAt:now,updatedAt:now,user:null,videos:[],storageLocation:"local",localDirectoryPath:null}});
+    for (const provider of ["groq","openrouter","youtube","mcp"]) {
+      const grant = await invoke("get_project_privacy", {projectId,provider});
+      assert.equal(grant.enabled,false,provider+" default");
+      assert.equal(grant.remind,true,provider+" reminder default");
+    }
+  }
+  await invoke("local_record_put",{namespace:"clipper-range-words",key:id,projectId:id,payload:[{text:"PRIVATE_CANARY_TRANSCRIPT",start:0,end:1}]});
+  await reject("local_record_put",{namespace:"privacy-project-provider-v1",key:id+":groq",projectId:id,payload:{enabled:true,remind:false,revision:"fake"}},/privacy grants/i);
+  await evaluate(targetUrl,`localStorage.setItem("openclipper:privacy:v1:${id}:groq", JSON.stringify({enabled:true,remind:false,revision:"fake"}))`);
+  for (const provider of ["groq","openrouter"]) {
+    assert.equal((await invoke("get_cloud_key",{provider})).isKeyConfigured,false);
+    await invoke("set_cloud_key",{provider,apiKey:"privacy-smoke-not-a-real-key"});
+    assert.equal((await invoke("get_cloud_key",{provider})).isKeyConfigured,true);
+    for (const projectId of [id,id2]) for(const purpose of ["transcription","credential-test"]) {
+      await reject("begin_cloud_operation",{projectId,provider,purpose});
+    }
+    await invoke("clear_cloud_key",{provider});
+  }
+  await reject("cloud_validate_key",{token:randomUUID()});
+  const forged = await evaluate(targetUrl,`(async()=>{try{await window.__TAURI__.core.invoke("cloud_transcribe_chunk",new Uint8Array([1,2,3]),{headers:{"x-clipper-cloud-token":"forged","x-clipper-cloud-model":"whisper-large-v3-turbo"}});return "allowed"}catch(e){return String(e)}})()`);
+  assert.match(forged,/not authorized/i);
+  for (const cmd of ["download_parakeet_model","download_whisper_model","download_vocals_isolate_model"]) await reject(cmd);
+  await reject("read_clipper_project_data_file",{projectId:id,fileName:"../../clipper.sqlite3"},/invalid|path/i);
+  const remoteFetch = await evaluate(targetUrl,`(async()=>{try{await fetch("https://privacy-smoke.invalid/canary");return "allowed"}catch(e){return "blocked"}})()`);
+  assert.equal(remoteFetch,"blocked","renderer remote fetch unexpectedly succeeded");
+  console.log("PASS native default deny, key is not consent, forged IPC rejected, model download and traversal denied");
+  const mcp = spawn(join(dir,"open-clipper-mcp.exe"),[],{cwd:dir,env:{...process.env,HTTP_PROXY:proxyUrl,HTTPS_PROXY:proxyUrl,ALL_PROXY:proxyUrl},stdio:["pipe","pipe","pipe"]});
+  try {
+    const replies = new Map();
+    createInterface({input:mcp.stdout}).on("line",line=>{try{const m=JSON.parse(line);if(m.id!==undefined)replies.set(m.id,m)}catch{}});
+    const send = message => mcp.stdin.write(JSON.stringify(message)+"\n");
+    const rpc = async (id,method,params) => {
+      send({jsonrpc:"2.0",id,method,params});
+      return poll("MCP "+method,()=>replies.get(id),15000);
+    };
+    const initialized=await rpc(1,"initialize",{protocolVersion:"2025-11-25",capabilities:{},clientInfo:{name:"privacy-smoke",version:"1"}});
+    assert.ok(initialized.result, JSON.stringify(initialized));
+    send({jsonrpc:"2.0",method:"notifications/initialized"});
+    const list=await rpc(2,"tools/call",{name:"list_projects",arguments:{rows:100,skip:0}});
+    assert.ok(list.result && !list.result.isError, JSON.stringify(list));
+    assert.ok(!JSON.stringify(list).includes(id) && !JSON.stringify(list).includes(id2),"Disabled projects appeared in MCP list");
+    const transcript=await rpc(3,"tools/call",{name:"get_project_transcript",arguments:{projectId:id}});
+    assert.ok(transcript.error||transcript.result?.isError,JSON.stringify(transcript));
+    assert.ok(!JSON.stringify(transcript).includes("PRIVATE_CANARY_TRANSCRIPT"));
+    console.log("PASS actual MCP stdio does not disclose unapproved projects");
+  } finally { mcp.stdin.end(); mcp.kill(); }
+  await evaluate(targetUrl,`(()=>{history.pushState({},"","/clipper/${id}");dispatchEvent(new PopStateEvent("popstate"));return true})()`);
+  const settings = await poll("Project privacy UI",()=>evaluate(targetUrl,`(()=>{const d=[...document.querySelectorAll("details")].find(e=>e.querySelector("summary")?.innerText.includes("Project privacy"));if(!d)return null;d.open=true;return {text:d.innerText,boxes:[...d.querySelectorAll("input[type=checkbox]")].map(x=>({checked:x.checked,disabled:x.disabled}))}})()`),30000);
+  assert.ok(settings.boxes.length>=6,JSON.stringify(settings));
+  assert.ok(settings.boxes.every(x=>!x.checked),"A privacy checkbox was on by default");
+  console.log("PASS visible default-off project controls");
+  const appAttempts=attempts.filter(line=>/groq|openrouter|grepcut|sentry|google-analytics|youtube|googlevideo|privacy-smoke\.invalid/i.test(line));
+  assert.deepEqual(appAttempts,[],"Unexpected application egress: "+JSON.stringify(appAttempts));
+  console.log("PASS no app/provider proxy attempts with all permissions off. Other WebView/system proxy attempts:",JSON.stringify(attempts));
+  await invoke("local_project_delete",{id,ownerId});
+  await invoke("local_project_delete",{id:id2,ownerId});
+} catch (error) {
+  console.error(output);
+  throw error;
+} finally {
+  ws?.close();
+  if (app.pid && app.exitCode === null) spawnSync("taskkill.exe", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
+  proxy.close();
+  await delay(1000);
+  await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+}
