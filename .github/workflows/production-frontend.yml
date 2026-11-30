@@ -1,0 +1,27 @@
+name: Production frontend bundle verification
+on:
+  push:
+    branches: [repair/production-bundle]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --strict-allow-scripts
+      - run: npx tsc --noEmit
+      - run: npm run build:tauri
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: production-frontend
+          path: dist
+          if-no-files-found: error
+          retention-days: 7

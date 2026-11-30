@@ -46,6 +46,35 @@ function strictBundleSizePlugin(): Plugin {
     apply: "build",
     enforce: "post",
     generateBundle(_options, bundle) {
+      // Check the emitted graph, not merely the source-level module graph.
+      // Rollup can otherwise pull transitive dependencies into manual chunks.
+      const chunks = Object.values(bundle).filter(output => output.type === "chunk");
+      const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
+      const visited = new Set<string>();
+      const active = new Set<string>();
+      const stack: string[] = [];
+      const walk = (name: string) => {
+        if (active.has(name)) {
+          const cycle = [...stack.slice(stack.indexOf(name)), name];
+          const media = cycle.some(file => /\/media-(?:primitives|decode|output)-/.test(file));
+          if (media) {
+            const details = cycle.slice(0, -1).map(file => {
+              const chunk = byName.get(file)!;
+              return file + ": " + Object.keys(chunk.modules).filter(id => id.includes("mediabunny")).join(", ");
+            });
+            this.error("Circular emitted media chunks: " + cycle.join(" -> ") + "\n" + details.join("\n"));
+          }
+          return;
+        }
+        if (visited.has(name)) return;
+        visited.add(name);
+        active.add(name);
+        stack.push(name);
+        for (const dep of byName.get(name)?.imports ?? []) if (byName.has(dep)) walk(dep);
+        stack.pop();
+        active.delete(name);
+      };
+      for (const chunk of chunks) walk(chunk.fileName);
       for (const output of Object.values(bundle)) {
         if (output.type === "chunk" && Buffer.byteLength(output.code, "utf8") > 500_000) {
           this.error(`Oversized JavaScript chunk: ${output.fileName} (${Buffer.byteLength(output.code, "utf8")} bytes)`);
@@ -168,7 +197,7 @@ export default defineConfig(({ mode, command }) => {
       sourcemap: uploadSourceMaps ? "hidden" : false,
       rollupOptions: {
         input: join(rootDir, "index.html"),
-        output: { manualChunks: vendorChunk },
+        output: { manualChunks: vendorChunk, onlyExplicitManualChunks: true },
       },
     },
     worker: {
