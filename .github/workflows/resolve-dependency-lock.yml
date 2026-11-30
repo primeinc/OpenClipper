@@ -1,0 +1,40 @@
+name: Resolve audited dependency lock
+on:
+  push:
+    branches: [repair/dependency-lock]
+permissions:
+  contents: read
+concurrency:
+  group: resolve-openclipper-lock
+  cancel-in-progress: true
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Resolve the required major security updates
+        run: |
+          npm pkg set dependencies.zod=4.6.7 devDependencies.vitest=5.1.2
+          npm install --package-lock-only --ignore-scripts
+      - name: Resolve remaining compatible audited updates
+        run: npm audit fix --package-lock-only --ignore-scripts
+      - name: Inspect resolved tree
+        if: always()
+        run: |
+          npm audit --json
+      - name: Return the exact npm-generated manifests for review
+        if: always()
+        run: |
+          node --input-type=module -e 'import {readFileSync} from "node:fs"; for(const file of ["package.json","package-lock.json"]) {const encoded=readFileSync(file).toString("base64");for(let i=0;i<encoded.length;i+=4096) console.log("MANIFEST:"+file+":"+encoded.slice(i,i+4096));}'
+      - name: Validate locked install and tests
+        run: |
+          npm ci
+          npm test
+          npx tsc --noEmit
+          npm run lint -- --max-warnings=0
