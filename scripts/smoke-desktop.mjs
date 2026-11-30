@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
+import { verifyDesktopExport } from "./smoke-desktop-export.mjs";
 
 if (process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true") {
   throw new Error("The packaged desktop smoke runs only on an isolated Windows CI runner.");
@@ -14,7 +15,7 @@ const expected = JSON.parse(await readFile("package.json", "utf8")).version;
 for (const file of ["open-clipper.exe", "open-clipper-mcp.exe", "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_ort.dll", "DirectML.dll"]) {
   assert((await stat(join(dir, file))).size > 0, "Missing packaged " + file);
 }
-assert.equal((await readFile(join(dir, "source-revision.txt"), "utf8")).trim(), process.env.GITHUB_SHA);
+assert.equal((await readFile(join(dir, "source-revision.txt"), "utf8")).trim(), process.argv[3] || process.env.GITHUB_SHA);
 async function freePort() {
   const server = createServer();
   await new Promise((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", ok); });
@@ -85,7 +86,7 @@ try {
     return r.ok && (await r.text()).trim() === "ok";
   });
   console.log("PASS packaged native HTTP health");
-  await poll("Rendered Tauri window and native IPC", async () => {
+  const targetUrl = await poll("Rendered Tauri window and native IPC", async () => {
     const r = await fetch("http://127.0.0.1:" + debugPort + "/json/list", { signal: AbortSignal.timeout(2000) });
     const targets = await r.json();
     for (const target of targets.filter(t => t.type === "page" && t.webSocketDebuggerUrl)) {
@@ -93,11 +94,14 @@ try {
         "(async()=>({rendered:!!document.getElementById('root')?.childElementCount,version:await window.__TAURI__?.core?.invoke('get_app_version')}))()");
       if (actual?.rendered && actual.version === expected) {
         console.log("PASS packaged React UI and native IPC version " + expected + " at " + target.url);
-        return true;
+        return target.webSocketDebuggerUrl;
       }
     }
     return false;
   }, 90000);
+  if (process.env.CLIPPER_DESKTOP_EXPORT_SMOKE === "1") {
+    await verifyDesktopExport({ evaluate: expression => evaluate(targetUrl, expression), poll, directory: profile });
+  }
 } catch (error) {
   console.error(output);
   throw error;
