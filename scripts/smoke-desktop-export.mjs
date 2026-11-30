@@ -5,12 +5,12 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { makeIdentityVideo, readFrameTimeline, assertFrameTimeline } from "./frame-order-fixture.mjs";
 
-export async function verifyDesktopExport({ evaluate, poll, directory }) {
+export async function verifyDesktopExport({ evaluate, poll, directory, mode = "clean" }) {
   const id = randomUUID();
   const mediaId = randomUUID();
   const name = "Frame identity desktop acceptance";
-  const source = join(directory, "numbered.mp4");
-  const destination = join(directory, "exported.mp4");
+  const source = join(directory, id + "-numbered.mp4");
+  const destination = join(directory, id + "-exported.mp4");
   const ids = Array.from({ length: 180 }, (_, i) => i);
   makeIdentityVideo(source, ids);
   assertFrameTimeline(readFrameTimeline(source, 8), ids, ids.map(i => i / 30), "desktop fixture");
@@ -53,6 +53,41 @@ export async function verifyDesktopExport({ evaluate, poll, directory }) {
     await poll("Prepared project: Select clip", () => click("^Clip 1\\b", '[role="button"]'), 30000);
     console.log("PASS actual clip selection in packaged UI");
     await poll("Go to render queue", () => click("^Go to render queue$"), 30000);
+    if (mode !== "clean") {
+      await evaluate(`(() => {
+        const NativeDecoder = globalThis.VideoDecoder;
+        const state = { injected: false, preferences: [], restore: () => { globalThis.VideoDecoder = NativeDecoder; } };
+        globalThis.__clipperFault = state;
+        globalThis.VideoDecoder = class extends NativeDecoder {
+          constructor(init) {
+            let count = 0, held = null, preference;
+            super({ ...init, output: frame => {
+              count++;
+              if (!state.injected && preference !== "prefer-software" && count === 33) {
+                held = frame;
+                return;
+              }
+              if (held) {
+                const previous = held;
+                held = null;
+                state.injected = true;
+                state.swappedPts = [frame.timestamp, previous.timestamp];
+                init.output(frame);
+                init.output(previous);
+              } else init.output(frame);
+            }});
+            this.setPreference = config => {
+              preference = config.hardwareAcceleration || "no-preference";
+              state.preferences.push(preference);
+            };
+            this.releaseHeld = () => { held?.close(); held = null; };
+          }
+          configure(config) { this.setPreference(config); return super.configure(config); }
+          close() { this.releaseHeld(); return super.close(); }
+        };
+        return true;
+      })()`);
+    }
     await poll("Actual Render button", () => click("^Render 1 clip.*1 output"), 30000);
     console.log("PASS actual render button clicked");
     const record = await poll("Export persisted via native IPC", async () => {
@@ -62,10 +97,31 @@ export async function verifyDesktopExport({ evaluate, poll, directory }) {
     console.log("Persisted export", JSON.stringify(record));
     await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
     const selected = Array.from({ length: 138 }, (_, i) => i + 21);
-    assertFrameTimeline(readFrameTimeline(destination, 8), selected, selected.map(i => Math.max(0, i / 30 - .705)), "packaged SELECT / EXPORT");
-    console.log("PASS packaged SELECT / EXPORT: 138 exact source pictures and presentation timestamps");
+    const actual = readFrameTimeline(destination, 8);
+    const expectedPts = selected.map(i => Math.max(0, i / 30 - .705));
+    if (mode === "negative-control") {
+      const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
+      assert.equal(fault.injected, true, "Real decoder fault was not injected");
+      assert.throws(() => assertFrameTimeline(actual, selected, expectedPts, "old packaged SELECT / EXPORT"), /Wrong frame content/);
+      const first = actual.ids.findIndex((id, i) => id !== selected[i]);
+      console.log("PASS old packaged negative control: genuine future-picture inversion caught", JSON.stringify({
+        expected: selected.slice(first - 2, first + 5), actual: actual.ids.slice(first - 2, first + 5),
+        outputIndex: first, fault,
+      }));
+    } else {
+      assertFrameTimeline(actual, selected, expectedPts, "packaged SELECT / EXPORT " + mode);
+      if (mode === "recover-inversion") {
+        const fault = await evaluate("({injected: __clipperFault.injected, preferences: __clipperFault.preferences, swappedPts: __clipperFault.swappedPts})");
+        assert.equal(fault.injected, true);
+        assert.ok(fault.preferences.includes("prefer-software"), "No software recovery: " + JSON.stringify(fault));
+        console.log("PASS actual packaged automatic software recovery", JSON.stringify(fault));
+      }
+      console.log("PASS packaged SELECT / EXPORT " + mode + ": 138 exact source pictures and presentation timestamps");
+    }
   } catch (error) {
     console.error("Desktop export diagnostic:", await evaluate("document.body.innerText").catch(String));
     throw error;
+  } finally {
+    if (mode !== "clean") await evaluate("globalThis.__clipperFault?.restore()").catch(() => {});
   }
 }

@@ -100,7 +100,9 @@ try {
     return false;
   }, 90000);
   if (process.env.CLIPPER_DESKTOP_EXPORT_SMOKE === "1") {
-    await verifyDesktopExport({ evaluate: expression => evaluate(targetUrl, expression), poll, directory: profile });
+    const runExport = mode => verifyDesktopExport({ evaluate: expression => evaluate(targetUrl, expression), poll, directory: profile, mode });
+    await runExport("clean");
+    if (process.env.CLIPPER_DESKTOP_EXPORT_FAULT_MODE) await runExport(process.env.CLIPPER_DESKTOP_EXPORT_FAULT_MODE);
   }
 } catch (error) {
   console.error(output);
