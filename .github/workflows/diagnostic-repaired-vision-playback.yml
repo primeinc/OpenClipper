@@ -1,0 +1,85 @@
+name: Repaired presentation clock live vision playback
+on:
+  push:
+    branches: [diag/repaired-vision-playback]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pan:
+    name: Pan on ${{ matrix.label }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: verified-native
+            revision: a1c9facb59398434646e5aeda810c8ce3e65b47c
+            artifact: "15427393445"
+            digest: a22d994d45579d0b3c951177a047590118cb908c8ce4ce4e8757ffa3764b6fb4
+            baseline: ""
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+      - name: Ensure FFmpeg is available
+        id: ffmpeg
+        shell: pwsh
+        run: |
+          # Pinned release and SHA-256, independent of Chocolatey availability.
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64'
+          Invoke-WebRequest -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264') {
+            throw 'FFmpeg archive checksum mismatch'
+          }
+          Expand-Archive -Path $zip -DestinationPath $root
+          $exe = @(Get-ChildItem -Path $root -Recurse -Filter ffmpeg.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one pinned ffmpeg.exe' }
+          $bin = $exe[0].DirectoryName
+          if (-not (Test-Path (Join-Path $bin 'ffprobe.exe') -PathType Leaf)) { throw 'FFprobe missing' }
+          $bin >> $env:GITHUB_PATH
+          & $exe[0].FullName -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download exact existing executable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          EXPECTED_DIGEST: ${{ matrix.digest }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'desktop.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'desktop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          Invoke-WebRequest -Headers $headers -Uri "https://api.github.com/repos/primeinc/OpenClipper/actions/artifacts/$env:ARTIFACT_ID/zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:EXPECTED_DIGEST) { throw "Packaged artifact digest mismatch" }
+          Expand-Archive -Path $zip -DestinationPath $out
+          "PREVIEW_OUTPUT=$out" >> $env:GITHUB_ENV
+      - name: Retrieve pinned moving-subject source image
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'astronaut.png'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/scikit-image/scikit-image/a160f384523ac70173d069954b7084bee79fb68e/skimage/data/astronaut.png' -OutFile $path
+          if ((git hash-object $path) -ne '834cda0012478c5edc8d43bade96d315dedeaab4') { throw 'Subject fixture blob hash mismatch' }
+          "CLIPPER_SUBJECT_FIXTURE=$path" >> $env:GITHUB_ENV
+      - name: Exercise real SELECT and EXPORT with moving crop trajectory
+        shell: pwsh
+        env:
+          CLIPPER_DESKTOP_EXPORT_SMOKE: "1"
+          CLIPPER_DESKTOP_EXPORT_FAULT_MODE: native-subject-follow-no-ctts
+          CLIPPER_CHECK_PLAYBACK: "1"
+          CLIPPER_PAN_BASELINE: ${{ matrix.baseline }}
+          CLIPPER_DESKTOP_PROOF_DIR: ${{ runner.temp }}/pan-proof
+          EXPECTED_REVISION: ${{ matrix.revision }}
+        run: node scripts/smoke-desktop.mjs "$env:PREVIEW_OUTPUT" "$env:EXPECTED_REVISION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: pan-proof-${{ matrix.label }}
+          path: ${{ runner.temp }}/pan-proof
+          if-no-files-found: warn
+          retention-days: 7
