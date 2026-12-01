@@ -1,0 +1,217 @@
+name: Privacy native Windows build
+on:
+  workflow_dispatch:
+  push:
+    branches: [privacy/remove-vendor-surfaces]
+concurrency:
+  group: privacy-native-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VCPKG_ROOT: C:\ffmpeg\vcpkg
+      VCPKG_DISABLE_METRICS: "1"
+      VCPKG_BINARY_SOURCES: 'clear;files,C:\ffmpeg\binary-cache,readwrite'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Check toolchain and model resources
+        id: toolchain
+        shell: pwsh
+        run: |
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio 2022 with C++ not found" }
+          $msvcVersion = (Get-Content (Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
+          "msvc=$msvcVersion" >> $env:GITHUB_OUTPUT
+          $linker = Join-Path $vs "VC\Tools\MSVC\$msvcVersion\bin\Hostx64\x64\link.exe"
+          if (-not (Test-Path $linker)) { throw "MSVC linker missing: $linker" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe" >> $env:GITHUB_ENV
+          (Split-Path $linker) >> $env:GITHUB_PATH
+          $models = Get-Content src-tauri/resources/models/clipper-vision/manifest.json -Raw | ConvertFrom-Json
+          foreach ($model in $models.models.PSObject.Properties.Value) {
+            $file = Join-Path src-tauri/resources/models/clipper-vision $model.onnxFile
+            if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $model.onnxSha256) {
+              throw "Invalid bundled model $file"
+            }
+            if ($model.labelFile -and $model.labelSha256) {
+              $label = Join-Path src-tauri/resources/models/clipper-vision $model.labelFile
+              if ((Get-FileHash $label -Algorithm SHA256).Hash.ToLowerInvariant() -ne $model.labelSha256) {
+                throw "Invalid bundled model labels $label"
+              }
+            }
+          }
+      - name: Install locked JavaScript dependencies
+        run: npm ci --strict-allow-scripts
+      - name: Stage the documented vocals-isolation runtime
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'ort-packages'
+          nuget install Microsoft.ML.OnnxRuntime.DirectML -Version 1.23.0 -OutputDirectory $packages -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dest = 'third_party/onnxruntime-directml/1.23.0'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item "$packages/Microsoft.ML.OnnxRuntime.DirectML.1.23.0/*" $dest -Recurse -Force
+          $runtime = "$dest/runtimes/win-x64/native"
+          if (-not (Test-Path "$runtime/onnxruntime.dll")) { throw "ORT DLL missing" }
+          if (-not (Test-Path "$runtime/DirectML.dll")) {
+            $directml = Join-Path $packages 'Microsoft.AI.DirectML.1.15.4/bin/x64-win/DirectML.dll'
+            if (-not (Test-Path $directml -PathType Leaf)) { throw "Missing pinned x64 DirectML redistributable: $directml" }
+            Copy-Item $directml $runtime
+
+          }
+      - name: Restore vcpkg binary packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: C:\ffmpeg\binary-cache
+          key: vcpkg-x64-static-md-release-v1-cf1f98216ddd83d3dc838e96ba1143801992f71e-msvc-${{ steps.toolchain.outputs.msvc }}
+      - name: Build static FFmpeg 8.1.2 with pinned vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\ffmpeg\binary-cache, $env:VCPKG_ROOT | Out-Null
+          Push-Location $env:VCPKG_ROOT
+          try {
+            git init --initial-branch=main
+            git remote add origin https://github.com/microsoft/vcpkg.git
+            git fetch --depth 1 origin cf1f98216ddd83d3dc838e96ba1143801992f71e
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\bootstrap-vcpkg.bat -disableMetrics
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Release-only static libraries, dynamic CRT to match the Rust MSVC target.
+            Add-Content triplets/x64-windows-static-md.cmake 'set(VCPKG_BUILD_TYPE release)'
+            .\vcpkg.exe install ffmpeg:x64-windows-static-md --disable-metrics
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\vcpkg.exe list ffmpeg
+          } finally { Pop-Location }
+      # Save the costly native packages immediately, even if a later build step fails.
+      - name: Save vcpkg binary packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: C:\ffmpeg\binary-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+      - name: Restore compiled DirectML speech libraries
+        id: sherpa-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: third_party/sherpa-onnx-directml/install/lib
+          key: sherpa-x64-directml-release-v1-142807252687d81b40d6315f23470a1512a00de3-msvc-${{ steps.toolchain.outputs.msvc }}-${{ hashFiles('scripts/models/build-sherpa-directml.ps1', 'scripts/models/patches/sherpa-onnx-*.patch') }}
+      - name: Build the application's DirectML speech dependency
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          npm run sherpa:directml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $revision = git -C third_party/sherpa-onnx-directml/sherpa-onnx rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne '142807252687d81b40d6315f23470a1512a00de3') {
+            throw "Unexpected sherpa-onnx source revision: $revision"
+          }
+      - name: Verify installed DirectML speech libraries
+        shell: pwsh
+        run: |
+          $lib = 'third_party/sherpa-onnx-directml/install/lib'
+          foreach ($file in @('sherpa-onnx-c-api.lib', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'DirectML.dll')) {
+            if (-not (Test-Path (Join-Path $lib $file) -PathType Leaf)) {
+              throw "Incomplete sherpa DirectML installation: $file"
+            }
+          }
+      - name: Save compiled DirectML speech libraries
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: third_party/sherpa-onnx-directml/install/lib
+          key: ${{ steps.sherpa-cache.outputs.cache-primary-key }}
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: src-tauri -> target-fast
+          key: desktop-x64-msvc-static-md-${{ steps.toolchain.outputs.msvc }}-ffmpeg-cf1f98216ddd83d3dc838e96ba1143801992f71e-sherpa-${{ hashFiles('scripts/models/build-sherpa-directml.ps1', 'scripts/models/patches/sherpa-onnx-*.patch') }}
+          cache-on-failure: true
+          cache-workspace-crates: false
+      - name: Build unsigned desktop app using upstream command
+        run: npm run tauri:build:fast -- -- --locked
+      - name: Collect the executable and required runtime resources
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'OpenClipper-preview'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          # build.rs has staged the verified runtime in resources/win-runtime.
+          node scripts/stage-windows-runtime-dlls.mjs $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item src-tauri/target-fast/release/open-clipper.exe $out
+          Copy-Item src-tauri/target-fast/release/open-clipper-mcp.exe $out
+          New-Item -ItemType Directory -Force "$out/resources/models" | Out-Null
+          Copy-Item src-tauri/resources/models/clipper-vision "$out/resources/models/" -Recurse
+          Copy-Item src-tauri/resources/youtube-import "$out/resources/" -Recurse
+          Copy-Item LICENSE $out
+          git rev-parse HEAD > "$out/source-revision.txt"
+          Get-FileHash "$out/open-clipper.exe" -Algorithm SHA256 | Format-List
+          "PREVIEW_OUTPUT=$out" >> $env:GITHUB_ENV
+      - name: Ensure FFmpeg is available
+        id: ffmpeg
+        shell: pwsh
+        run: |
+          # Pinned release and SHA-256, independent of Chocolatey availability.
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64'
+          Invoke-WebRequest -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264') {
+            throw 'FFmpeg archive checksum mismatch'
+          }
+          Expand-Archive -Path $zip -DestinationPath $root
+          $exe = @(Get-ChildItem -Path $root -Recurse -Filter ffmpeg.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one pinned ffmpeg.exe' }
+          $bin = $exe[0].DirectoryName
+          if (-not (Test-Path (Join-Path $bin 'ffprobe.exe') -PathType Leaf)) { throw 'FFprobe missing' }
+          $bin >> $env:GITHUB_PATH
+          & $exe[0].FullName -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise packaged privacy boundaries through real native IPC and stdio
+        id: privacy-smoke
+        run: node scripts/smoke-privacy-desktop.mjs "$env:PREVIEW_OUTPUT" "$env:GITHUB_SHA"
+      - name: Run native privacy contract and local input tests
+        if: ${{ !cancelled() && (steps.privacy-smoke.outcome == 'success' || steps.privacy-smoke.outcome == 'failure') }}
+        working-directory: src-tauri
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: target-fast
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+          CARGO_PROFILE_RELEASE_STRIP: "none"
+        run: |
+          $env:PATH = "$env:PREVIEW_OUTPUT;$env:PATH"
+          cargo test --locked --release --lib privacy -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --lib studio_media_round_trip_preserves_keyframe_and_import_bundles -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: OpenClipper-privacy-native-preview
+          path: ${{ env.PREVIEW_OUTPUT }}
+          if-no-files-found: error
+          retention-days: 7
+# Verify actual local render, native interchange, consent dialogs and runtime egress; publish only after tests.
+
+# Revocation race, benchmark epoch and publication cancellation smoke coverage.
+
+# Correct package collector to use the canonical staged runtime.
+
+# Verify the privacy settings including the explicit Windows platform disclosure.

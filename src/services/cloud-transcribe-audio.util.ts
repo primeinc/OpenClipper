@@ -6,7 +6,6 @@ import {
   Mp3OutputFormat,
   Output,
 } from "mediabunny";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { ensureMp3Encoder } from "../features/clipper/lib/convert/mp3-encoder.util";
 import { createMediabunnyUrlSource } from "../features/clipper/lib/media/mediabunny-file-source.util";
 import { resolvePlayableMediaUrl } from "../features/clipper/persistence/tauri-media.util";
@@ -57,7 +56,7 @@ export async function encodeCloudAudioChunkMp3(
     throw new DOMException("Conversion aborted", "AbortError");
   }
   await ensureMp3Encoder();
-  const wavUrl = await resolvePlayableMediaUrl(wavPath, convertFileSrc(wavPath));
+  const wavUrl = await resolvePlayableMediaUrl(wavPath);
   const input = new Input({
     source: createMediabunnyUrlSource(wavUrl),
     formats: ALL_FORMATS,

@@ -117,8 +117,8 @@ The publication round trip and packet-memory regression can be run together with
 `cargo test --lib video::ffmpeg::compatible_media::tests -- --ignored --nocapture --test-threads=1`.
 The memory check processes a temporary 30-second raw-video fixture (about 300 MiB)
 and limits private-memory growth after warm-up to 64 MiB. The publication check
-repairs the range, replaces `clip-trimmed.mp4`, reopens it, and verifies a Studio
-cut uses H.264 while the original source stays intact.
+repairs the range, replaces `clip-trimmed.mp4`, reopens it, and verifies the reopened range
+uses H.264 while the original source stays intact.
 
 Frontend preparation and restore tests use Vitest directly:
 `npx vitest run src/features/clipper/lib/media/media-preflight.util.test.ts src/features/clipper/pipeline/stages/trim.util.test.ts`.

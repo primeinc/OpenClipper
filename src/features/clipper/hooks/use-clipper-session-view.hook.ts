@@ -1,6 +1,5 @@
 import { useCallback, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../../../shared/hooks/use-auth.hook";
 import { openClipperExportsDir } from "../persistence/export-files.util";
 import {
   clipperSessionPath,
@@ -16,12 +15,9 @@ import { useClipperPipeline } from "./use-clipper-pipeline.hook";
 import { useClipperRenderQueue } from "./use-clipper-render-queue.hook";
 
 export function useClipperSessionView({ project, token, loaded }: ClipperSessionViewProps) {
-  const auth = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const canUseAccountFeatures = Boolean(
-    auth.user && auth.token && auth.isAuthenticated && auth.sessionMode === "online",
-  );
+  const canUseAccountFeatures = false;
 
   const view = useMemo(
     () => parseClipperSessionView(location.pathname, project.id),

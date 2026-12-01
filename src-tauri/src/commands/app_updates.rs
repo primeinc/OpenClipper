@@ -1,148 +1,176 @@
-use serde::Serialize;
-use std::sync::Mutex;
-use tauri::{ipc::Channel, AppHandle, State};
+//! Manual, session-scoped, signature-verified application updates.
+use serde::{Serialize, Deserialize};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio_util::sync::CancellationToken;
 use url::Url;
+use std::time::Duration;
+use base64::Engine;
 
-use crate::app::distribution;
-
-const FALLBACK_UPDATER_ENDPOINT: &str =
-    "https://api.grepcut.com/api/app-updates/check/{{target}}/{{arch}}/{{current_version}}?channel=stable&product=open-clipper";
-const STORE_UPDATE_MESSAGE: &str = "Updates for this installation are managed by Microsoft Store.";
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct UpdateSource {
+    endpoint: String,
+    artifact_origin: String,
+    public_key: String,
+}
+#[derive(Default)]
+struct Inner {
+    source: Option<UpdateSource>,
+    pending: Option<Update>,
+    cancel: CancellationToken,
+    revision: u64,
+    busy: bool,
+}
+#[derive(Default)]
+pub struct PrivateUpdater(tokio::sync::Mutex<Inner>);
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
 pub struct UpdateMetadata {
     version: String,
     current_version: String,
-    date: Option<String>,
     body: Option<String>,
+    download_url: String,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(tag = "event", content = "data")]
-pub enum DownloadEvent {
-    #[serde(rename_all = "camelCase")]
-    Started {
-        content_length: Option<u64>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Progress {
-        chunk_length: usize,
-    },
-    Finished,
-}
-
-pub struct PendingUpdate(pub Mutex<Option<Update>>);
-
-#[tauri::command]
-pub fn get_app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
-}
-
-#[tauri::command]
-pub fn get_app_name() -> String {
-    "Open Clipper".to_string()
-}
-
-#[tauri::command]
-pub fn is_app_updater_enabled() -> bool {
-    !distribution::is_packaged()
-}
-
-#[tauri::command]
-pub async fn check_for_app_update(
-    app: AppHandle,
-    pending_update: State<'_, PendingUpdate>,
-) -> Result<Option<UpdateMetadata>, String> {
-    if !is_app_updater_enabled() {
-        return Err(STORE_UPDATE_MESSAGE.to_owned());
+fn https_url(value: &str) -> Result<Url,String> {
+    let u = Url::parse(value).map_err(|_| "Invalid HTTPS URL".to_string())?;
+    if u.scheme() != "https" || u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some() {
+        return Err("Use an HTTPS URL without credentials or fragments".into());
     }
-
-    let update = app
-        .updater_builder()
-        .endpoints(vec![updater_endpoint()?])
-        .map_err(|error| error.to_string())?
-        .pubkey(updater_pubkey()?)
-        .build()
-        .map_err(|error| error.to_string())?
-        .check()
-        .await
-        .map_err(|error| error.to_string())?;
-
-    let metadata = update.as_ref().map(|update| UpdateMetadata {
-        version: update.version.clone(),
-        current_version: update.current_version.clone(),
-        date: update.date.map(|date| date.to_string()),
-        body: update.body.clone(),
-    });
-
-    *pending_update.0.lock().map_err(|error| error.to_string())? = update;
-
-    Ok(metadata)
+    Ok(u)
 }
-
-#[tauri::command]
-pub async fn install_app_update(
-    app: AppHandle,
-    pending_update: State<'_, PendingUpdate>,
-    on_event: Channel<DownloadEvent>,
-) -> Result<(), String> {
-    if !is_app_updater_enabled() {
-        return Err(STORE_UPDATE_MESSAGE.to_owned());
+fn approved_url(u: &Url, origins: &[String]) -> bool {
+    https_url(u.as_str()).is_ok() && origins.contains(&u.origin().ascii_serialization())
+}
+fn validate(source: &UpdateSource) -> Result<Vec<String>,String> {
+    let endpoint = https_url(&source.endpoint)?;
+    let artifact = https_url(&source.artifact_origin)?;
+    if artifact.path() != "/" || artifact.query().is_some() {
+        return Err("Artifact origin must contain only scheme, host and optional port".into());
     }
-
-    #[cfg(target_os = "windows")]
-    let _ = &app;
-
-    let Some(update) = pending_update
-        .0
-        .lock()
-        .map_err(|error| error.to_string())?
-        .take()
-    else {
-        return Err("There is no pending update to install".to_string());
-    };
-
-    let mut started = false;
-
-    update
-        .download_and_install(
-            |chunk_length, content_length| {
-                if !started {
-                    let _ = on_event.send(DownloadEvent::Started { content_length });
-                    started = true;
-                }
-
-                let _ = on_event.send(DownloadEvent::Progress { chunk_length });
-            },
-            || {
-                let _ = on_event.send(DownloadEvent::Finished);
-            },
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-
-    #[cfg(not(target_os = "windows"))]
-    app.restart();
-
+    let decoded = base64::engine::general_purpose::STANDARD.decode(source.public_key.trim())
+        .map_err(|_| "Enter a Tauri updater public key (base64)".to_string())?;
+    if decoded.len() < 40 || decoded.len() > 4096 {
+        return Err("Invalid updater public key length".into());
+    }
+    Ok(vec![endpoint.origin().ascii_serialization(), artifact.origin().ascii_serialization()])
+}
+#[tauri::command]
+pub fn get_app_version() -> String { env!("CARGO_PKG_VERSION").into() }
+#[tauri::command]
+pub fn get_app_name() -> String { "Open Clipper Privacy".into() }
+#[tauri::command]
+pub async fn is_app_updater_enabled(state: State<'_, PrivateUpdater>) -> Result<bool,String> {
+    Ok(state.0.lock().await.source.is_some())
+}
+#[tauri::command]
+pub async fn get_private_update_source(state: State<'_,PrivateUpdater>) -> Result<Option<UpdateSource>,String> {
+    Ok(state.0.lock().await.source.clone())
+}
+#[tauri::command]
+pub async fn set_private_update_source(app: AppHandle, state: State<'_,PrivateUpdater>, source: Option<UpdateSource>) -> Result<(),String> {
+    let revision=state.0.lock().await.revision;
+    if let Some(ref config)=source {
+        validate(config)?;
+        if crate::app::distribution::is_packaged() { return Err("Use Microsoft Store for this installation".into()); }
+        let message=format!("Allow manual update checks for this session? The configured server receives normal connection metadata, including your IP address and app version/target if encoded in the endpoint. No project data is sent.\n\nManifest: {}\nArtifact origin: {}\nOnly packages verified with your supplied signing key can be installed. Confirm this key independently with the publisher.", config.endpoint, config.artifact_origin);
+        let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
+            .title("Enable signed updates").kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_| "Confirmation failed".to_string())?;
+        if !accepted {return Err("Update access cancelled".into());}
+    }
+    let mut inner=state.0.lock().await;
+    if source.is_some() && inner.revision != revision {return Err("Update settings changed during confirmation".into());}
+    inner.cancel.cancel();
+    inner.cancel=CancellationToken::new();
+    inner.revision=inner.revision.wrapping_add(1);
+    inner.source=source;
+    inner.pending=None;
+    inner.busy=false;
     Ok(())
 }
-
-fn updater_endpoint() -> Result<Url, String> {
-    let endpoint = option_env!("OPEN_CLIPPER_UPDATER_ENDPOINT")
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(FALLBACK_UPDATER_ENDPOINT)
-        .to_string();
-
-    Url::parse(&endpoint).map_err(|error| error.to_string())
+#[tauri::command]
+pub async fn check_for_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)->Result<Option<UpdateMetadata>,String>{
+    let (source,cancel,revision)={
+        let mut inner=state.0.lock().await;
+        let source=inner.source.clone().ok_or("Signed updates disabled in Settings")?;
+        if inner.busy {return Err("An update operation is already running".into());}
+        inner.pending=None;
+        inner.busy=true;
+        (source,inner.cancel.clone(),inner.revision)
+    };
+    let result=async {
+        let origins=validate(&source)?;
+        let allowed=origins.clone();
+        let updater=app.updater_builder().endpoints(vec![https_url(&source.endpoint)?])
+            .map_err(|e| e.to_string())?.pubkey(source.public_key.trim().to_string())
+            .timeout(Duration::from_secs(60))
+            .configure_client(move |builder| {
+                let allowed=allowed.clone();
+                builder.https_only(true).referer(false).redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() < 5 && approved_url(attempt.url(),&allowed) {attempt.follow()} else {attempt.stop()}
+                }))
+            }).build().map_err(|e|e.to_string())?;
+        let update=tokio::select! {
+            biased;
+            _=cancel.cancelled()=>return Err("Update access revoked".to_string()),
+            result=updater.check()=>result.map_err(|_|"Update check failed".to_string())?,
+        };
+        if let Some(ref u)=update {
+            if !approved_url(&u.download_url,&origins) {return Err("Update artifact origin has not been approved".into());}
+        }
+        Ok::<Option<Update>,String>(update)
+    }.await;
+    let mut inner=state.0.lock().await;
+    if inner.revision != revision || cancel.is_cancelled(){return Err("Update access revoked".into());}
+    inner.busy=false;
+    let update=result?;
+    let meta=update.as_ref().map(|u|UpdateMetadata{version:u.version.clone(),current_version:u.current_version.clone(),body:u.body.clone(),download_url:u.download_url.to_string()});
+    inner.pending=update;
+    Ok(meta)
 }
-
-fn updater_pubkey() -> Result<&'static str, String> {
-    option_env!("OPEN_CLIPPER_UPDATER_PUBKEY")
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            "Updater is not configured: OPEN_CLIPPER_UPDATER_PUBKEY is missing from the build environment."
-                .to_string()
-        })
+#[tauri::command]
+pub async fn install_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)->Result<(),String>{
+    let (update,cancel,revision)={
+        let mut inner=state.0.lock().await;
+        if inner.busy || inner.source.is_none(){return Err("Updates disabled or busy".into());}
+        let update=inner.pending.take().ok_or("Check for an update first")?;
+        inner.busy=true;
+        (update,inner.cancel.clone(),inner.revision)
+    };
+    let message=format!("Download and install version {} from {}? Only a package passing verification against the configured signing key will be installed. The application may close.",update.version,update.download_url);
+    let result: Result<Vec<u8>, String>=async{
+        let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
+            .title("Install signed update").kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;
+        if !accepted{return Err("Installation cancelled".into());}
+        tokio::select!{
+            biased;
+            _=cancel.cancelled()=>Err("Update access revoked".into()),
+            bytes=update.download(|_,_|{},||{})=>bytes.map_err(|_|"Download or signature verification failed".into()),
+        }
+    }.await;
+    let mut inner=state.0.lock().await;
+    if inner.revision!=revision || cancel.is_cancelled(){return Err("Update access revoked".into());}
+    inner.busy=false;
+    // Tauri download() verifies the signature before returning bytes. Hold the
+    // state lock across the final install handoff so revocation cannot race it.
+    let bytes=result?;
+    update.install(bytes).map_err(|_|"Verified package installation failed".into())
+}
+#[cfg(test)]
+mod privacy_tests{
+    use super::*;
+    #[test]
+    fn update_source_is_https_and_origin_bound(){
+        let origins=vec!["https://example.com".to_string()];
+        assert!(approved_url(&Url::parse("https://example.com/a").unwrap(),&origins));
+        for u in ["http://example.com","https://example.com.evil.net","https://user@example.com/a","https://example.com:444/a","https://example.com/a#fragment"]{
+            assert!(!approved_url(&Url::parse(u).unwrap(),&origins));
+        }
+        let inner=Inner::default();
+        assert!(inner.source.is_none() && inner.pending.is_none());
+    }
 }

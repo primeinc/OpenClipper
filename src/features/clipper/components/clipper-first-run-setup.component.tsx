@@ -1,3 +1,4 @@
+import { ModelDownloadPrivacySetting } from "./settings/model-download-privacy-setting.component";
 import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import type { ReactNode } from "react";
 import { useTheme } from "../../../theme";
@@ -98,10 +99,11 @@ export function ClipperFirstRunSetup({ readiness }: ClipperFirstRunSetupProps) {
             Set up Clipper first
           </Text>
           <Text color={theme.text.muted} fontSize="sm">
-            Download the vocals model, then a local speech model or a cloud API key.
+            Install local models if needed. Cloud credentials do not grant access; enable providers separately in each project.
           </Text>
         </VStack>
 
+        <ModelDownloadPrivacySetting />
         <Box position="relative" w="full">
           <Box
             display={{ base: "none", md: "block" }}

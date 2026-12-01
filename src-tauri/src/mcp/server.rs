@@ -8,12 +8,6 @@ use rmcp::{
 };
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
-
-use crate::clipper::exports_notify::{
-    ClipperExportsChangedEvent, EXPORTS_CHANGED_REASON_MCP, emit_exports_changed,
-    notify_exports_changed_http,
-};
 
 use crate::mcp::ai_clips::{
     get_ai_clips_response, get_project_transcript_response, list_projects_response,
@@ -30,7 +24,6 @@ use crate::storage::repository::export_repository::{
 #[derive(Debug, Clone)]
 pub struct OpenClipperMcpServer {
     database: Arc<DatabaseConnection>,
-    app: Option<AppHandle>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -38,18 +31,11 @@ impl OpenClipperMcpServer {
     pub fn new(database: Arc<DatabaseConnection>) -> Self {
         Self {
             database,
-            app: None,
             tool_router: Self::tool_router(),
         }
     }
 
-    pub fn with_app(database: Arc<DatabaseConnection>, app: AppHandle) -> Self {
-        Self {
-            database,
-            app: Some(app),
-            tool_router: Self::tool_router(),
-        }
-    }
+
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -163,13 +149,18 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<ListExportsParams>,
     ) -> Result<String, String> {
+        if let Some(project_id) = params.project_id.as_deref() { crate::privacy::require_mcp(self.database.as_ref(), project_id).await?; }
         let items = ExportMapRepository::list_all(
             self.database.as_ref(),
             params.project_id.as_deref(),
         )
         .await
         .map_err(|e| e.to_string())?;
-        let response = list_exports_response(items, &params);
+        let mut allowed = Vec::new();
+        for item in items {
+            if crate::privacy::get_permission(self.database.as_ref(), &item.project_id, "mcp").await?.enabled { allowed.push(item); }
+        }
+        let response = list_exports_response(allowed, &params);
         serde_json::to_string_pretty(&response).map_err(|e| e.to_string())
     }
 
@@ -182,6 +173,7 @@ impl OpenClipperMcpServer {
             .await
             .map_err(|e| e.to_string())?;
         let record = mcp_export_or_not_found(record, &params.export_id)?;
+        crate::privacy::require_mcp(self.database.as_ref(), &record.project_id).await?;
         serde_json::to_string_pretty(&export_details(&record)).map_err(|e| e.to_string())
     }
 
@@ -195,7 +187,8 @@ impl OpenClipperMcpServer {
         let existing = ExportRepository::get_by_id(self.database.as_ref(), &params.export_id)
             .await
             .map_err(|e| e.to_string())?;
-        mcp_export_or_not_found(existing, &params.export_id)?;
+        let existing = mcp_export_or_not_found(existing, &params.export_id)?;
+        crate::privacy::require_mcp(self.database.as_ref(), &existing.project_id).await?;
 
         let patch = ClipperExportSocialPatch {
             social_title: params.title,
@@ -213,17 +206,6 @@ impl OpenClipperMcpServer {
         )
         .await
         .map_err(|e| e.to_string())?;
-
-        let event = ClipperExportsChangedEvent::new(
-            Some(updated.project_id.clone()),
-            Some(updated.id.clone()),
-            EXPORTS_CHANGED_REASON_MCP,
-        );
-        if let Some(app) = &self.app {
-            emit_exports_changed(app, event);
-        } else {
-            notify_exports_changed_http(event);
-        }
 
         serde_json::to_string_pretty(&patch_result(&updated)).map_err(|e| e.to_string())
     }
@@ -246,6 +228,7 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<ProjectIdParams>,
     ) -> Result<String, String> {
+        crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
         let response =
             get_project_transcript_response(self.database.as_ref(), &params.project_id).await?;
         pretty_json(&response)
@@ -256,6 +239,7 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<ProjectIdParams>,
     ) -> Result<String, String> {
+        crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
         let response = get_ai_clips_response(self.database.as_ref(), &params.project_id).await?;
         pretty_json(&response)
     }
@@ -267,6 +251,7 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<PatchAiClipsParams>,
     ) -> Result<String, String> {
+        crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
         let response = patch_ai_clips_response(self.database.as_ref(), params).await?;
         pretty_json(&response)
     }
@@ -285,7 +270,7 @@ impl ServerHandler for OpenClipperMcpServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Open Clipper MCP (local SQLite, no login). Clip picking: list_projects → get_project_transcript → patch_ai_clips (word indices). Export metadata: list_exports → get_export_details → patch_export_social_metadata (fill_missing default). In Cursor prefer stdio transport (not HTTP URL) to avoid OAuth.",
+                "Open Clipper MCP (local SQLite, no login). Clip picking: list_projects → get_project_transcript → patch_ai_clips (word indices). Export metadata: list_exports → get_export_details → patch_export_social_metadata (fill_missing default). Stdio only. Every project must be explicitly enabled in Project privacy.",
             )
     }
 }

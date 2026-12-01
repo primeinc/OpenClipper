@@ -1,7 +1,4 @@
-/**
- * Shared contract for Open Clipper → GrepCut Studio ephemeral import.
- * Keep in sync with client/src/video-editor/features/clipper-import/types/clipper-studio-import.types.ts
- */
+/** Local editing interchange contract inherited from OpenClipper, version 2. */
 
 export const CLIPPER_STUDIO_IMPORT_VERSION = 2 as const;
 
@@ -69,9 +66,6 @@ export interface ClipperStudioImport {
   aspectRatio: number;
   sourceVideoFileName: string;
   manifestFileName: string;
-  projectDataDir?: string;
-  videoAbsolutePath?: string;
-  manifestAbsolutePath?: string;
   totalDurationSec: number;
   segments: ClipperStudioImportSegment[];
   words: ClipperStudioImportWord[];

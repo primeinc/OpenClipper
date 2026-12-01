@@ -1,3 +1,4 @@
+import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import { useState } from "react";
 import { HStack, Text, VStack } from "@chakra-ui/react";
 import type {
@@ -5,7 +6,6 @@ import type {
   TranscriptionApiKeyPublicView,
 } from "../../../services/transcription-api-keys.service";
 import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
-import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import { useTheme } from "../../../theme";
 import { ThemedInput } from "../../../shared/components/ui/themed-input.component";
 
@@ -61,9 +61,7 @@ function ExternalKeyLink({
       textDecoration="underline"
       textUnderlineOffset="2px"
     >
-      <button type="button" onClick={() => void openExternalUrl(KEY_URLS[provider])}>
-        {children}
-      </button>
+      <button type="button" onClick={()=>void openExternalUrl(KEY_URLS[provider]).catch(error=>window.alert(String(error)))}>{children}</button>
     </Text>
   );
 }
@@ -146,13 +144,13 @@ export function ClipperFirstRunApiKey({
           whiteSpace="nowrap"
           flexShrink={0}
         >
-          Save
+          Use for session
         </OutlinedActionButton>
       </HStack>
       <Text fontSize="xs" color={theme.text.muted}>
         {selected.isKeyConfigured
-          ? `Key saved (${selected.keyPreview})`
-          : "No API key saved"}
+          ? `Session key (${selected.keyPreview})`
+          : "No API key for this session"}
       </Text>
       {error && (
         <Text fontSize="sm" color={theme.status.danger}>

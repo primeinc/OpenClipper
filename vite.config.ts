@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin, type PreviewServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
-import { sentryVitePlugin } from "@sentry/bundler-plugins/vite";
 import type { PluginContext } from "rollup";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
@@ -88,42 +87,22 @@ export default defineConfig(({ mode, command }) => {
   const appPlatform = process.env.VITE_APP_PLATFORM ?? env.VITE_APP_PLATFORM;
   const isTauriBuild = appPlatform === "tauri";
   const omitModelsFromTauriBuild = command === "build" && isTauriBuild;
-  const uploadSourceMaps = command === "build" && env.OPEN_CLIPPER_SENTRY_UPLOAD === "1";
-  if (uploadSourceMaps && !env.SENTRY_AUTH_TOKEN?.trim()) {
-    throw new Error("SENTRY_AUTH_TOKEN is required when OPEN_CLIPPER_SENTRY_UPLOAD=1.");
-  }
-  const modelsCdnBase = (
-    env.OPEN_CLIPPER_MODELS_CDN_BASE
-    || env.VITE_OPEN_CLIPPER_MODELS_CDN_BASE
-    || "https://models.openclipper.grepcut.com/v1"
-  ).replace(/\/+$/, "");
-
   return {
     plugins: [
       react(),
       crossOriginPolicyPlugin(),
       ...(omitModelsFromTauriBuild ? [tauriPublicAssetsPlugin()] : []),
-      ...(uploadSourceMaps ? [sentryVitePlugin({
-        org: "01starling", project: "javascript-react-d0", authToken: env.SENTRY_AUTH_TOKEN,
-        telemetry: false,
-        release: { name: `open-clipper@${packageJson.version}` },
-        sourcemaps: { assets: "./dist/**", filesToDeleteAfterUpload: ["./dist/**/*.map"] },
-      })] : []),
     ],
     base: isTauriBuild ? "./" : "/",
     define: {
-      __OPEN_CLIPPER_MODELS_CDN_BASE__: JSON.stringify(modelsCdnBase),
       "import.meta.env.VITE_APP_VERSION": JSON.stringify(packageJson.version),
-      // scripts/run-tauri.mjs strips every VITE_* variable from the build
-      // environment, so the developer replay dump flag uses its own name.
-      "import.meta.env.VITE_CLIPPER_REPLAY_DUMP": JSON.stringify(process.env.OPEN_CLIPPER_REPLAY_DUMP === "1" ? "1" : ""),
     },
     publicDir: omitModelsFromTauriBuild ? false : undefined,
     optimizeDeps: {
       entries: [join(rootDir, "index.html")],
     },
     build: {
-      sourcemap: uploadSourceMaps ? "hidden" : false,
+      sourcemap: false,
       rollupOptions: {
         input: join(rootDir, "index.html"),
       },

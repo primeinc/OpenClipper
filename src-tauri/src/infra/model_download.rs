@@ -2,12 +2,11 @@
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Component, Path};
+use std::path::Path;
+use crate::privacy::{ModelDownloadPermit, require_model_downloads};
 use tauri::{AppHandle, Emitter};
 
-use bzip2::read::BzDecoder;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,67 +35,28 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-pub fn emit_model_download_event(
-    app: &AppHandle,
-    event_path: &str,
-    received: u64,
-    total: Option<u64>,
-    done: bool,
-    error: Option<String>,
-) {
-    let _ = app.emit(
-        "model-download",
-        ModelDownloadEvent {
-            path: event_path.to_string(),
-            received,
-            total,
-            done,
-            error,
-        },
-    );
-}
-
-/// Extract a `.tar.bz2` archive into `dest`.
-pub fn extract_tar_bz2(archive_path: &Path, dest: &Path) -> Result<(), String> {
-    let file = File::open(archive_path).map_err(|error| format!("Cannot open archive: {error}"))?;
-    let decoder = BzDecoder::new(file);
-    let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries().map_err(|error| error.to_string())? {
-        let mut entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path().map_err(|error| error.to_string())?;
-        if path.is_absolute()
-            || path.components().any(|component| {
-                matches!(
-                    component,
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                )
-            })
-        {
-            return Err("Archive contains an unsafe path.".into());
-        }
-        if !entry.unpack_in(dest).map_err(|error| error.to_string())? {
-            return Err("Archive entry escaped the import directory.".into());
-        }
-    }
-    Ok(())
-}
-
 pub fn download_url_to_file(
     app: &AppHandle,
     url: &str,
     dest: &Path,
     event_path: &str,
-    expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_size: u64,
+    expected_sha256: &str,
+    permit: ModelDownloadPermit,
 ) -> Result<(), String> {
+    require_model_downloads(permit)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("Cannot create download dir: {error}"))?;
     }
 
     let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(1800))
         .build()
         .map_err(|error| format!("HTTP client error: {error}"))?;
+    require_model_downloads(permit)?;
     let mut response = client
         .get(url)
         .send()
@@ -108,7 +68,8 @@ pub fn download_url_to_file(
         ));
     }
 
-    let total = expected_size.or_else(|| response.content_length());
+    require_model_downloads(permit)?;
+    let total = Some(expected_size);
     let part_path = dest.with_extension(format!(
         "{}.part",
         dest.extension()
@@ -136,17 +97,30 @@ pub fn download_url_to_file(
     emit(0, false, None);
 
     loop {
+        if let Err(error) = require_model_downloads(permit) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            emit(received, true, Some(error.clone()));
+            return Err(error);
+        }
         let read = match response.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) => {
+                drop(file);
                 let _ = std::fs::remove_file(&part_path);
                 let message = format!("Download interrupted ({url}): {error}");
                 emit(received, true, Some(message.clone()));
                 return Err(message);
             }
         };
+        if received.saturating_add(read as u64) > expected_size {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            return Err("Model response exceeds pinned size".into());
+        }
         if let Err(error) = file.write_all(&buffer[..read]) {
+            drop(file);
             let _ = std::fs::remove_file(&part_path);
             let message = format!("Download write failed: {error}");
             emit(received, true, Some(message.clone()));
@@ -161,21 +135,15 @@ pub fn download_url_to_file(
     }
     drop(file);
 
-    if let Some(expected) = expected_size {
-        if received != expected {
-            let _ = std::fs::remove_file(&part_path);
-            let message = format!("Download incomplete ({url}): {received}/{expected} bytes");
-            emit(received, true, Some(message.clone()));
-            return Err(message);
-        }
+    if let Err(error) = require_model_downloads(permit) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(error);
     }
-    if let Some(expected) = expected_sha256 {
-        if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected) {
-            let _ = std::fs::remove_file(&part_path);
-            let message = format!("Download checksum mismatch ({url})");
-            emit(received, true, Some(message.clone()));
-            return Err(message);
-        }
+    if received != expected_size || !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected_sha256) {
+        let _ = std::fs::remove_file(&part_path);
+        let message = "Model download does not match the pinned size and SHA-256".to_string();
+        emit(received, true, Some(message.clone()));
+        return Err(message);
     }
 
     std::fs::rename(&part_path, dest).map_err(|error| {

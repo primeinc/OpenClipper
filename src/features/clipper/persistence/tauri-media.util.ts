@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../../../shared/utils/platform.util";
 import { getNativeFilePath } from "../platform/native-source.util";
 
@@ -32,7 +32,7 @@ export const resolvePlayableMediaUrl = async (
     }
     const cached = registeredMediaUrls.get(sourcePath);
     if (cached) return cached;
-    return fallbackUrl ?? convertFileSrc(sourcePath);
+    throw new Error("The local media source could not be registered. No unrestricted file-access fallback is available.", { cause: error });
   }
 };
 

@@ -45,7 +45,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 url = "2"
 percent-encoding = "2"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "http2", "json", "cookies"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "http2", "json", "cookies", "multipart"] }
 sha2 = "0.10"
 sherpa-onnx = { path = "vendor/sherpa-onnx", default-features = false, features = ["shared"] }
 crossbeam-channel = "0.5"
@@ -96,11 +96,13 @@ windows-collections = "0.2"
 windows = { version = "0.61", features = [
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
+  "Win32_Security_Credentials",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
   "AI_MachineLearning",
   "Foundation_Collections",
   "Win32_Storage_Packaging_Appx",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
   "Win32_System_ProcessStatus",

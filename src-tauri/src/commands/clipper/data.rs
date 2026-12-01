@@ -1,26 +1,13 @@
 use crate::clipper::data::{
-    clipper_export_file_path, clipper_project_data_dir, clipper_project_exports_dir,
+    clipper_export_file_path, clipper_project_data_dir, clipper_project_data_file_path, clipper_project_exports_dir,
     clipper_project_root, clipper_projects_root, extract_segment_to_project_data,
-    extract_studio_clip_for_project, extract_studio_thumbnails_for_project,
     validate_export_file_name, write_export_file_bytes_at,
     write_project_data_file_bytes_at,
 };
-use crate::video::ffmpeg::studio_clip::ExtractClipperStudioClipResult;
-use crate::video::ffmpeg::studio_thumbnails::ExtractClipperStudioThumbnailsResult;
-use serde::Serialize;
 use std::fs;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::AppHandle;
-use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StageClipperStudioImportResult {
-    pub project_data_dir: String,
-    pub manifest_absolute_path: String,
-    pub video_absolute_path: String,
-}
 
 #[tauri::command]
 pub fn open_clipper_projects_dir(app: AppHandle) -> Result<String, String> {
@@ -68,10 +55,9 @@ pub fn finalize_clipper_project_data_file(app: AppHandle, project_id: String, te
     validate_export_file_name(&temporary_name)?;
     validate_export_file_name(&file_name)?;
     if !temporary_name.contains(".part.") { return Err("Expected a temporary project data file".into()); }
-    let directory = clipper_project_data_dir(&app, &project_id)?;
-    let destination = directory.join(file_name);
+    let destination = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if destination.exists() { return Err("Project data destination already exists".into()); }
-    fs::rename(directory.join(temporary_name), &destination).map_err(|e| e.to_string())?;
+    fs::rename(clipper_project_data_file_path(&app, &project_id, &temporary_name)?, &destination).map_err(|e| e.to_string())?;
     Ok(destination.to_string_lossy().into())
 }
 
@@ -79,7 +65,7 @@ pub fn finalize_clipper_project_data_file(app: AppHandle, project_id: String, te
 pub fn remove_clipper_project_data_partial(app: AppHandle, project_id: String, file_name: String) -> Result<(), String> {
     validate_export_file_name(&file_name)?;
     if !file_name.contains(".part.") { return Err("Only temporary project data files can be discarded".into()); }
-    match fs::remove_file(clipper_project_data_dir(&app, &project_id)?.join(file_name)) {
+    match fs::remove_file(clipper_project_data_file_path(&app, &project_id, &file_name)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -138,7 +124,7 @@ pub async fn read_clipper_project_data_file(
     project_id: String,
     file_name: String,
 ) -> Result<String, String> {
-    let path = clipper_project_data_dir(&app, &project_id)?.join(file_name);
+    let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     tokio::task::spawn_blocking(move || fs::read_to_string(&path).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
@@ -151,7 +137,8 @@ pub fn write_clipper_project_data_file(
     file_name: String,
     contents: String,
 ) -> Result<(), String> {
-    let path = clipper_project_data_dir(&app, &project_id)?.join(&file_name);
+    crate::commands::frontend::require_diagnostic_write(&file_name)?;
+    let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -165,9 +152,10 @@ pub fn write_clipper_project_data_bytes(
     file_name: String,
     contents: Vec<u8>,
 ) -> Result<(), String> {
+    crate::commands::frontend::require_diagnostic_write(&file_name)?;
     let dir = clipper_project_data_dir(&app, &project_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    fs::write(dir.join(file_name), contents).map_err(|e| e.to_string())
+    fs::write(clipper_project_data_file_path(&app, &project_id, &file_name)?, contents).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -176,6 +164,7 @@ pub async fn write_clipper_project_data_bytes_at(
     request: Request<'_>,
 ) -> Result<(), String> {
     let (project_id, file_name, position, contents) = raw_positional_write(&request)?;
+    crate::commands::frontend::require_diagnostic_write(&file_name)?;
     write_project_data_file_bytes_at(&app, &project_id, &file_name, position, contents)
 }
 
@@ -185,7 +174,7 @@ pub fn get_clipper_project_data_file_path(
     project_id: String,
     file_name: String,
 ) -> Result<String, String> {
-    let path = clipper_project_data_dir(&app, &project_id)?.join(&file_name);
+    let path = clipper_project_data_file_path(&app, &project_id, &file_name)?;
     if !path.exists() {
         return Err(format!("File not found: {file_name}"));
     }
@@ -204,66 +193,6 @@ pub async fn open_clipper_project_data_dir(
 }
 
 #[tauri::command]
-pub async fn stage_clipper_studio_import(
-    app: AppHandle,
-    project_id: String,
-    manifest_file_name: String,
-    video_file_name: String,
-    manifest_contents: String,
-) -> Result<StageClipperStudioImportResult, String> {
-    validate_export_file_name(&manifest_file_name)?;
-    validate_export_file_name(&video_file_name)?;
-
-    let project_data = clipper_project_data_dir(&app, &project_id)?;
-    fs::create_dir_all(&project_data).map_err(|error| error.to_string())?;
-
-    let video_src = project_data.join(&video_file_name);
-    if !video_src.is_file() {
-        return Err(format!(
-            "Missing {video_file_name} in project data. Finish clip processing first."
-        ));
-    }
-
-    let manifest_dst = project_data.join(&manifest_file_name);
-    let project_data_dir = project_data.to_string_lossy().to_string();
-    let manifest_absolute_path = manifest_dst.to_string_lossy().to_string();
-    let video_absolute_path = video_src.to_string_lossy().to_string();
-
-    let mut value: serde_json::Value = serde_json::from_str(&manifest_contents)
-        .map_err(|error| format!("Invalid studio import JSON: {error}"))?;
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "projectDataDir".to_string(),
-            serde_json::Value::String(project_data_dir.clone()),
-        );
-        obj.insert(
-            "manifestAbsolutePath".to_string(),
-            serde_json::Value::String(manifest_absolute_path.clone()),
-        );
-        obj.insert(
-            "videoAbsolutePath".to_string(),
-            serde_json::Value::String(video_absolute_path.clone()),
-        );
-    }
-    let enriched = serde_json::to_string_pretty(&value)
-        .map_err(|error| format!("Failed to serialize staged manifest: {error}"))?;
-    fs::write(&manifest_dst, enriched).map_err(|error| error.to_string())?;
-
-    if let Ok(documents) = app.path().document_dir() {
-        let obsolete = documents.join("OpenClipper").join("studio-import");
-        if obsolete.is_dir() {
-            let _ = fs::remove_dir_all(&obsolete);
-        }
-    }
-
-    Ok(StageClipperStudioImportResult {
-        project_data_dir,
-        manifest_absolute_path,
-        video_absolute_path,
-    })
-}
-
-#[tauri::command]
 pub async fn extract_clipper_segment_to_project_data(
     app: AppHandle,
     project_id: String,
@@ -272,32 +201,6 @@ pub async fn extract_clipper_segment_to_project_data(
     end_time: f64,
 ) -> Result<String, String> {
     extract_segment_to_project_data(&app, &project_id, file_path, start_time, end_time).await
-}
-
-#[tauri::command]
-pub async fn extract_clipper_studio_clip(
-    app: AppHandle,
-    project_id: String,
-    start_sec: f64,
-    end_sec: f64,
-) -> Result<ExtractClipperStudioClipResult, String> {
-    extract_studio_clip_for_project(&app, &project_id, start_sec, end_sec).await
-}
-
-#[tauri::command]
-pub async fn extract_clipper_studio_thumbnails(
-    app: AppHandle,
-    project_id: String,
-    video_file_name: String,
-    force: Option<bool>,
-) -> Result<ExtractClipperStudioThumbnailsResult, String> {
-    extract_studio_thumbnails_for_project(
-        &app,
-        &project_id,
-        video_file_name,
-        force.unwrap_or(false),
-    )
-    .await
 }
 
 #[tauri::command]
@@ -443,4 +346,85 @@ pub fn reveal_clipper_export_in_folder(
         .reveal_item_in_dir(&path)
         .map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn extract_clipper_studio_clip(app: AppHandle, project_id: String, start_sec: f64, end_sec: f64)
+    -> Result<crate::video::ffmpeg::studio_clip::ExtractClipperStudioClipResult, String> {
+    let dir = clipper_project_data_dir(&app, &project_id)?;
+    tokio::task::spawn_blocking(move || crate::video::ffmpeg::studio_clip::extract_studio_clip_blocking(&dir, start_sec, end_sec))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn extract_clipper_studio_thumbnails(app: AppHandle, project_id: String, video_file_name: String, force: Option<bool>)
+    -> Result<crate::video::ffmpeg::studio_thumbnails::ExtractClipperStudioThumbnailsResult, String> {
+    if !crate::video::ffmpeg::studio_clip::is_studio_clip_file_name(&video_file_name) {
+        return Err("Expected an extracted local editing clip".into());
+    }
+    let dir = clipper_project_data_dir(&app, &project_id)?;
+    clipper_project_data_file_path(&app, &project_id, &video_file_name)?;
+    tokio::task::spawn_blocking(move || crate::video::ffmpeg::studio_thumbnails::extract_studio_thumbnails_blocking(
+        dir, video_file_name, force.unwrap_or(false), Some(app), project_id))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn package_root(app: &AppHandle, project_id: &str) -> Result<std::path::PathBuf, String> {
+    crate::clipper::data::secure_child(&clipper_project_data_dir(app, project_id)?, "editing-packages", true)
+}
+
+fn package_file(value: &serde_json::Value, field: &str) -> Result<String, String> {
+    let name = value.get(field).and_then(|v| v.as_str()).ok_or_else(|| format!("Missing {field}"))?;
+    validate_export_file_name(name)?;
+    Ok(name.to_owned())
+}
+
+#[tauri::command]
+pub async fn save_local_edit_package(app: AppHandle, project_id: String, manifest_contents: String) -> Result<String, String> {
+    if manifest_contents.len() > 32 * 1024 * 1024 { return Err("Editing manifest too large".into()); }
+    let data = clipper_project_data_dir(&app, &project_id)?;
+    let root = package_root(&app, &project_id)?;
+    tokio::task::spawn_blocking(move || {
+        use crate::clipper::data::secure_child;
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest_contents).map_err(|e| e.to_string())?;
+        if manifest["version"].as_u64() != Some(2) { return Err("Unsupported editing manifest".into()); }
+        let video = package_file(&manifest, "sourceVideoFileName")?;
+        if !crate::video::ffmpeg::studio_clip::is_studio_clip_file_name(&video) { return Err("Expected extracted editing clip".into()); }
+        let thumbs = &manifest["thumbnails"];
+        let index = package_file(thumbs, "indexFileName")?;
+        let pack = package_file(thumbs, "packFileName")?;
+        let id = index.strip_prefix("clip-thumbnails-").and_then(|n| n.strip_suffix(".json"))
+            .filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())).ok_or("Invalid thumbnail index name")?;
+        if pack != format!("clip-thumbnails-{id}.ndjson") { return Err("Mismatched thumbnail pack".into()); }
+        let index_doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(secure_child(&data, &index, false)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        if index_doc["videoFile"].as_str() != Some(video.as_str()) || index_doc["packFile"].as_str() != Some(pack.as_str()) {
+            return Err("Thumbnail index does not match the clip".into());
+        }
+        let cover = package_file(&index_doc, "coverFile")?;
+        if cover != format!("thumb-{id}-0000.jpg") { return Err("Invalid thumbnail cover".into()); }
+        let obj = manifest.as_object_mut().ok_or("Invalid manifest object")?;
+        for key in ["projectDataDir", "videoAbsolutePath", "manifestAbsolutePath"] { obj.remove(key); }
+        obj.insert("manifestFileName".into(), serde_json::Value::String("clipper-edit-package.json".into()));
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let package_id = uuid::Uuid::new_v4().simple().to_string();
+        let folder = secure_child(&root, &package_id, true)?;
+        fs::create_dir(&folder).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            for name in [&video, &index, &pack, &cover] {
+                fs::copy(secure_child(&data, name, false)?, secure_child(&folder, name, false)?).map_err(|e| e.to_string())?;
+            }
+            fs::write(folder.join("clipper-edit-package.json"), serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(error) = result { let _ = fs::remove_dir_all(&folder); return Err(error); }
+        Ok(package_id)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn reveal_local_edit_package(app: AppHandle, project_id: String, package_id: String) -> Result<(), String> {
+    if package_id.len() != 32 || !package_id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid package ID".into()); }
+    let folder = crate::clipper::data::secure_child(&package_root(&app, &project_id)?, &package_id, true)?;
+    if !folder.is_dir() { return Err("Package does not exist".into()); }
+    app.opener().open_path(folder.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())
 }

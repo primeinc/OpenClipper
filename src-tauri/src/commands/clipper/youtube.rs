@@ -123,6 +123,13 @@ pub fn start_clipper_youtube_import(
                         "The Clipper project is unavailable.",
                     ));
                 }
+                crate::privacy::authorize_youtube(&app, &project_id, &cancelled).await.map_err(|error| {
+                    if error == "YouTube import cancelled." {
+                        youtube::ImportError::new("cancelled", "cancel", "Import cancelled.")
+                    } else {
+                        youtube::ImportError::new("privacy_permission", "authorization", "YouTube access is disabled or changed. Review Project privacy.")
+                    }
+                })?;
                 youtube::check_cancel(&cancelled)?;
                 let work = secure_source_dir(&app, &project_id, true).map_err(|_| {
                     youtube::ImportError::new(
@@ -131,17 +138,9 @@ pub fn start_clipper_youtube_import(
                         "Could not open the project folder.",
                     )
                 })?;
-                let downloads = app
-                    .path()
-                    .download_dir()
-                    .ok()
-                    .filter(|path| fs::create_dir_all(path).is_ok())
-                    .ok_or(youtube::ImportError::new(
-                        "downloads_directory",
-                        "save",
-                        "Could not open the Downloads folder.",
-                    ))?;
-                youtube::import(&work, &downloads, &id, &cancelled, |progress| {
+                // Keep imported sources in the private project store, not the
+                // user's shared or potentially synchronized Downloads folder.
+                youtube::import(&work, &work, &id, &cancelled, |progress| {
                     let _ = emitter.progress(&progress);
                 })
                 .await

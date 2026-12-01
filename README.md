@@ -1,101 +1,24 @@
-<p align="center">
-  <a href="https://grepcut.com/en/open-clipper">
-    <img src="public/clipper/clipper-logo.png" alt="Open Clipper logo" width="112" />
-  </a>
-</p>
+# Open Clipper Privacy
 
-<h1 align="center">Open Clipper</h1>
+A local-first Windows desktop video editor based on [Open Clipper by GrepCut](https://github.com/GrepCut/OpenClipper). This fork removes the external Studio website integration, vendor account and publishing middleware, application telemetry and automatic app-initiated network activity. Local editing-package export and direct provider publishing remain available; optional external access requires explicit consent. Windows and WebView2 can have separate platform-managed network activity, as documented in the privacy contract. The original MIT license and attribution remain intact.
 
-<p align="center">
-  AI-powered video clipping and publishing by <a href="https://grepcut.com/">GrepCut</a>.
-</p>
-
-<p align="center">
-  <a href="https://grepcut.com/en/open-clipper"><strong>Download for Windows</strong></a>
-  | <a href="#features">Features</a>
-  | <a href="#developing-from-source">Developer setup</a>
-</p>
-
-<p align="center">
-  <a href="https://grepcut.com/en/open-clipper"><img src="https://img.shields.io/badge/website-open_clipper-111?logo=google-chrome&amp;logoColor=fff&amp;style=flat" alt="Open Clipper website" /></a>
-  <a href="https://grepcut.com/"><img src="https://img.shields.io/badge/GrepCut-grepcut.com-111?style=flat" alt="GrepCut" /></a>
-  <a href="https://grepcut.com/discord"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&amp;logoColor=fff&amp;style=flat" alt="Join Discord" /></a>
-  <a href="https://x.com/GrepCut"><img src="https://img.shields.io/badge/follow-%40GrepCut-000?logo=x&amp;logoColor=fff&amp;style=flat" alt="Follow GrepCut on X" /></a>
-  <img src="https://img.shields.io/badge/LinkedIn-Adam%20Zi%C3%B3%C5%82ko-0A66C2?logo=linkedin&amp;logoColor=fff&amp;style=flat" alt="LinkedIn: Adam Ziolko" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="License: MIT" /></a>
-</p>
-
-Open Clipper is a free, open-source Windows desktop app for turning long videos from YouTube or local files into short, platform-ready clips. Transcribe with local Whisper or Parakeet or with a cloud provider, reframe around subjects and scene cuts, style captions, and export clips in batches. Publish directly to TikTok and YouTube, or export files for Instagram, Facebook, X, and other platforms.
-
-> [!TIP]
-> **Just want to use the app? Download the Windows installer.**
->
-> Get the `.exe` from **[grepcut.com/en/open-clipper](https://grepcut.com/en/open-clipper)** and run it.
->
-> To contribute or change the code, follow [Developing from source](#developing-from-source).
+**Read the [privacy contract](docs/PRIVACY.md) before using optional connections.** Local editing, reframing, captions, batch rendering and local file exports remain available. Cloud providers, YouTube imports, MCP project access, model downloads and local diagnostics are off by default. A cloud provider must be enabled for the individual project; reminders are on until separately disabled for that provider. API credentials are session-only by default, with a separate opt-in to Windows Credential Manager.
 
 ## Features
 
-### Start with a YouTube link or a local file
+- Local video import, clip selection and editing, keyframe-aligned auto-parts.
+- Local Parakeet or Whisper transcription and MDX vocals isolation; install missing models explicitly.
+- Native subject tracking and autoreframing; multiple output aspect ratios.
+- Transcript editing, caption styling and local batch rendering.
+- Local editing-package export and export management graph; no Studio website transfer.
+- Optional YouTube import, Groq/OpenRouter transcription, direct YouTube/X publishing and MCP, with project-scoped consent.
+- Optional local diagnostic/replay captures, authenticated loopback MCP HTTP, explicit external links and manual signed updates, off at launch.
 
-Choose **Import from YouTube**, paste a link to a video or Short, confirm permission, and click **Download video**. Click **Continue** after the download, then select the range you want to clip. You can also start with a local file.
+## First run
 
-### Local and cloud transcription
-
-| Where it runs | Available models |
-| --- | --- |
-| On your PC | Parakeet TDT 0.6B v3, Whisper Large v3 Turbo |
-| Groq | Whisper Large v3, Whisper Large v3 Turbo |
-| OpenRouter | Whisper Large v3 Turbo |
-
-Cloud transcription uses your own Groq or OpenRouter API key. By default, MDX isolates vocals on your PC before a fresh transcription to help reduce errors caused by background music. This runs for local transcription and on the audio prepared for upload to cloud providers.
-
-[processing.webm](https://github.com/user-attachments/assets/1c0a85bc-8891-4638-89ec-622f351b18a5)
-
-### Automatic or manual clips
-
-**Auto-parts** splits the selected range into consecutive clips. Choose a target length of 15, 30, 45, or 60 seconds, or set a custom length from 5 to 180 seconds. The app aligns cut points to video keyframes when available, so clip durations can vary around the target. Turn on the optional overlay to number clips with labels like `Part 1` and `Part 2`.
-
-Use **Manual** to pick ranges yourself or **MCP** to let an external agent select clips from the transcript. See [MCP setup](#mcp).
-
-### Autoreframe or keep the full frame
-
-Preview **9:16**, **4:5**, **1:1**, and **16:9** from one source. Face and object detectors share a video decoding pipeline and use Windows GPU acceleration where available. The engine uses scene cuts and subject tracks to plan a camera path for each format. It can keep people in a shared crop or split portrait and square clips into two or three panels so multiple subjects stay visible.
-
-Turn on **Skip auto reframing** when selecting the range to keep the full frame, with black bars where needed. This keeps the edges of tutorials, screen recordings, and gameplay visible. See [how the reframe engine works](#reframe-engine).
-
-[reframe.webm](https://github.com/user-attachments/assets/137f5c0e-7eeb-4649-a700-66d7340786f2)
-
-### Edit the transcript and style captions
-
-In the clip preview, click a word to jump to it, double-click it to correct it, or drag to select several words and edit them together or hide them from the captions. Choose from **20 caption presets**, including karaoke, kinetic, podcast, and gaming styles. Adjust the size and position to match your video or brand.
-
-[subtitles.webm](https://github.com/user-attachments/assets/32372ec2-1a9e-46f8-a18a-162c72cd144c)
-
-### Batch render, one-click publish
-
-Queue clips across formats and track render progress. Connect your channels to publish directly to **TikTok** and **YouTube**. Export files in formats for **Instagram**, **Facebook**, **X**, and other platforms for manual upload.
-
-[render-queue.webm](https://github.com/user-attachments/assets/068b656b-4654-463c-b67d-78f7fc628900)
-
-### Open the full video editor from Clipper
-
-Get complete control, frame-level precision, and the freedom to make any fix or polish you want. Jump from Open Clipper into GrepCut Studio, the full online video editor.
-
-[open-studio-from-clipper.webm](https://github.com/user-attachments/assets/7098a65d-8cdd-42f2-9da0-0570117b2e55)
-
-## First-run setup
-
-Before creating your first project:
-
-1. Download the **vocals isolation model** in the setup screen (about 67 MB).
-2. Download **Parakeet** or **Whisper** for local transcription, or save a **Groq** or **OpenRouter** API key for cloud transcription.
-
-The setup screen requires the vocals model for both local and cloud transcription. The current settings screen has no switch to turn isolation off, although the stored configuration supports disabling it. You can manage model downloads and cloud keys in Settings.
+Create a local project without signing in. If you need speech or vocals models, enable model downloads in Settings and explicitly download them, or install compatible verified model files offline. To use a cloud provider, enter its session key in Settings, enable that provider in Project privacy, and confirm the operation.
 
 ## Developing from source
-
-Skip this entire section unless you want to contribute or run the app from this repo. Everyday use is the Windows installer at [grepcut.com/en/open-clipper](https://grepcut.com/en/open-clipper).
 
 ### Prerequisites
 
@@ -106,97 +29,39 @@ Windows is the primary development target today. These tools are required only t
 - [Visual Studio 2022](https://visualstudio.microsoft.com/) or [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** and the **Windows 10 SDK**
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (required by Tauri 2 on Windows)
 - [CMake](https://cmake.org/) and [Git](https://git-scm.com/) for the sherpa DirectML build
-- Static **FFmpeg** via [vcpkg](https://vcpkg.io/) (`x64-windows-static`). The current configuration uses `C:\ffmpeg\vcpkg`. If your installation differs, adjust `VCPKG_ROOT`, `FFMPEG_DIR`, and the MSVC `linker` path in [src-tauri/.cargo/config.toml](src-tauri/.cargo/config.toml), plus the FFmpeg library search path in [src-tauri/build.rs](src-tauri/build.rs).
+- Static **FFmpeg** via [vcpkg](https://vcpkg.io/) (`x64-windows-static-md`). The current configuration uses `C:\ffmpeg\vcpkg`. If your installation differs, adjust `VCPKG_ROOT`, `FFMPEG_DIR`, and the MSVC `linker` path in [src-tauri/.cargo/config.toml](src-tauri/.cargo/config.toml), plus the FFmpeg library search path in [src-tauri/build.rs](src-tauri/build.rs).
 - The native libraries described in [DirectML (Windows GPU)](#directml-windows-gpu). The checked-in Cargo configuration points to the local sherpa DirectML build. Vocals isolation also needs a separate ONNX Runtime DLL.
 
 ### Development
 
-Run these commands from the project root. Copy the example environment file if you do not already have a `.env` file:
-
 ```powershell
-npm install
-Copy-Item .env.example .env
-```
-
-The example uses `http://localhost:5000/api` for the GrepCut backend and `https://localhost:5173` for Studio. Set `VITE_API_BASE_URL` and `VITE_STUDIO_URL` in `.env` to the services you want to use. Account and publishing features need the backend; **Open in Studio** needs a running Studio instance. The backend and Studio are separate services and are not started by this repo.
-
-Prepare the native dependencies using the DirectML instructions below, then start the app:
-
-```powershell
+npm ci --strict-allow-scripts
+npm run sherpa:directml
 npm run tauri:dev
 ```
 
-`tauri:dev` starts Vite on `http://localhost:1420` via `beforeDevCommand`. Close any running `open-clipper.exe` before rebuilding to avoid file locks.
+No vendor backend or account configuration is required. See [DirectML (Windows GPU)](#directml-windows-gpu) for native dependencies.
 
 ### Build
 
-| Goal | Command | Output |
-| ---- | ------- | ------ |
-| Fast unsigned build, no installer | `npm run tauri:build:fast` | `src-tauri/target-fast/release/open-clipper.exe` |
-| Fast build and launch | `npm run tauri:build:preview:fast` | Same EXE, then starts it |
-| Full build with signed updater artifacts | `npm run tauri:build` | EXE in `src-tauri/target/release/`; installer in `bundle/nsis/` under that directory |
-| Launch existing release build | `npm run tauri:preview` | `src-tauri/target/release/open-clipper.exe` |
-| Launch existing fast build | `npm run tauri:preview:fast` | `src-tauri/target-fast/release/open-clipper.exe` |
+| Goal | Command |
+| --- | --- |
+| Fast unsigned executable, no installer | `npm run tauri:build:fast` |
+| Full desktop installer | `npm run tauri:build` |
+| Launch an existing fast build | `npm run tauri:preview:fast` |
+| Frontend verification | `npm test`, `npx tsc --noEmit`, `npm run build:tauri` |
 
-`tauri:build:fast` skips the installer and updater signing requirements. It uses lighter Cargo flags (`LTO=off`, `opt-level=2`) and a separate `target-fast/` cache. Run the EXE from its build directory: it needs the accompanying runtime DLLs and model resources.
-
-`tauri:build` requires `OPEN_CLIPPER_UPDATER_PUBKEY`, `OPEN_CLIPPER_UPDATER_ENDPOINT`, and either `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PATH`. Set them in `.env`, `.env.production`, or the process environment. These keys sign updater artifacts, not Windows Authenticode signatures. Installer builds also stage the required runtime DLLs. For release preparation and verification, follow [Release Automation](release_automation/README.md).
-
-Both build commands run `beforeBuildCommand`, which builds the frontend and stages the MCP executable. Files from `public/models` are excluded from `dist`. Speech and vocals models are installed separately through setup or Settings; vision models are bundled with the app.
-
-### Faster builds on Windows
-
-You can optionally exclude the Open Clipper Cargo caches from Windows Defender. Run **PowerShell as administrator** from the project root:
-
-```powershell
-$clipperTauriDir = (Resolve-Path .\src-tauri).Path
-foreach ($cacheName in @("target", "target-fast")) {
-  $clipperCachePath = Join-Path $clipperTauriDir $cacheName
-  if (Test-Path -LiteralPath $clipperCachePath) {
-    Add-MpPreference -ExclusionPath $clipperCachePath
-    (Get-MpPreference).ExclusionPath -contains $clipperCachePath
-  }
-}
-```
-
-To undo:
-
-```powershell
-$clipperTauriDir = (Resolve-Path .\src-tauri).Path
-foreach ($cacheName in @("target", "target-fast")) {
-  $clipperCachePath = Join-Path $clipperTauriDir $cacheName
-  if ((Get-MpPreference).ExclusionPath -contains $clipperCachePath) {
-    Remove-MpPreference -ExclusionPath $clipperCachePath
-  }
-}
-```
+No default updater feed or automatic checks. Optional manual signed updates use a user-approved HTTPS feed, artifact origin and independently verified signing key. Use only the independent privacy branch's verified builds.
 
 ## MCP
 
-Open Clipper exposes local project data to AI agents over two transports (no login):
-
-| Transport | When it works                               | Endpoint                                                             |
-| --------- | ------------------------------------------- | -------------------------------------------------------------------- |
-| **HTTP**  | Desktop app is running                      | `http://127.0.0.1:12742/mcp` (override with `OPEN_CLIPPER_MCP_PORT`) |
-| **Stdio** | Separate `open-clipper-mcp` process, no GUI | Full path to the staged binary (preferred in Cursor)                 |
-
-Both transports use `%APPDATA%\com.openclipper.app\clipper.sqlite3` by default. The stdio process accepts `OPEN_CLIPPER_DB_PATH` to open a different database. That override does not change the desktop app's HTTP database.
-
-**Clip picking:** In Preview, select the **MCP** tab. Call `list_projects`, then `get_project_transcript`, then `patch_ai_clips` using word indices. This mode uses an external MCP agent, has no in-app chat, and checks for clip changes about every 0.5 seconds while open. Use `get_ai_clips` to read existing selections.
-
-**Export metadata:** Call `list_exports`, then `get_export_details`, then `patch_export_social_metadata`.
-
-**Client setup:** The **MCP** tab provides connection details and a JSON configuration snippet. It includes stdio configuration when the app can find the MCP executable. Stdio is the recommended option for Cursor; HTTP is available while the desktop app is running.
-
-**Build the stdio binary:**
+Local stdio uses the separately launched `open-clipper-mcp.exe`. Optional authenticated loopback HTTP can be enabled for the session on the MCP screen; copy the provided address and bearer token into a compatible client. No listener starts automatically. Explicitly enable MCP for each project before exposing its transcript or export metadata to an external client. The client may have its own network connections; its privacy policy is independent.
 
 ```powershell
 node scripts/stage-open-clipper-mcp.mjs
 ```
 
-This runs automatically during `tauri:build` and `tauri:build:fast` (via `beforeBuildCommand`), but **not** during `tauri:dev`. It builds `open-clipper-mcp.exe` in the Cargo release directory and copies it to `src-tauri/bin/open-clipper-mcp-<triple>.exe`. The default Windows triple is `x86_64-pc-windows-msvc`.
-
-Staging builds the executable for local use. The current installer configuration does not bundle it. An installed app uses HTTP unless a separate `open-clipper-mcp.exe` is placed beside the desktop executable. A development build can also find the staged copy in `src-tauri/bin`.
+Build and stage the companion binary from the same revision as the desktop app. Use its absolute executable path in the MCP client configuration.
 
 ## Stack
 
@@ -207,7 +72,7 @@ Staging builds the executable for local use. The current installer configuration
 | Vite       | 7.x     |
 | TypeScript | 5.8.x   |
 
-Bundle identifier: `com.openclipper.app`
+Bundle identifier: `com.openclipper.privacy`
 
 ## Reframe engine
 
@@ -297,7 +162,7 @@ The full analysis retains candidate layouts, scores, and decision reasons. The a
 
 ## Models
 
-Download speech and vocals models from the setup screen or Settings. The normal desktop cache is `%APPDATA%\com.openclipper.app\models\`.
+Download speech and vocals models from the setup screen or Settings. The normal desktop cache is `%LOCALAPPDATA%\com.openclipper.privacy\models\`.
 
 | Model | Directory name | Desktop lookup |
 | ----- | -------------- | -------------- |
@@ -344,26 +209,9 @@ Vocals isolation uses a separate ONNX Runtime from the one used by sherpa:
 
 You can point `OPEN_CLIPPER_ORT_DLL` at an existing compatible runtime DLL instead. MDX prefers DirectML on Windows and can fall back to CPU when the provider is unavailable. Set `OPEN_CLIPPER_VOCALS_CPU=1` to force CPU processing. CPU processing still needs the ONNX Runtime DLL.
 
-## Roadmap
-
-### Completed
-
-- [x] **Auto-updater and Cloudflare Releases:** in-app update checks and installs from Cloudflare-hosted releases
-- [x] **Model hosting on Cloudflare R2:** speech and MDX vocals models use CDN delivery; vision models are bundled with the app
-- [x] **Social provider verification:** provider review approvals for direct publishing
-  - **TikTok:** app review approved (Production Live) and Direct Post audit approved (Content Posting API)
-  - **YouTube:** approved (`youtube.upload` scope)
-- [x] **Studio integration:** connect Open Clipper with GrepCut Studio
-- [x] **MCP clip picking:** an external agent selects clips from transcript word indices and updates the preview
-
-### Planned
-
-- [ ] **MCP video presentation:** present videos via MCP
-- [ ] **Additional MCP clip scoring:** extend the existing transcript-based clip selection workflow
-
 ## Contributing
 
-Questions, bug reports, and feature ideas are welcome. [Join the Discord](https://grepcut.com/discord) or [open an issue](https://github.com/GrepCut/OpenClipper/issues). Please follow our [Code of Conduct](.github/CODE_OF_CONDUCT.md).
+Report privacy-edition defects in this fork. Do not publish private project data, keys, or unreviewed diagnostic logs.
 
 ## License
 

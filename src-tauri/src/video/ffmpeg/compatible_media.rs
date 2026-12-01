@@ -388,7 +388,7 @@ fn source_revision(source: &Path) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
 }
 
-/// Publish a WebCodecs-verified copy as the derived range used by resume and Studio.
+/// Publish a WebCodecs-verified copy as the derived range used by resume.
 /// The external source is never touched, and rename failure preserves the old range.
 pub(crate) fn commit_prepared_range(
     directory: &Path,
@@ -434,7 +434,7 @@ pub fn prepare(
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let destination = directory.join(format!("compatible-{}.mp4", &fingerprint[..24]));
     let partial = directory.join(format!("compatible-{}.part.mp4", uuid::Uuid::new_v4()));
-    let mut input = format::input(&source).map_err(|e| format!("Cannot open source video: {e}"))?;
+    let mut input = crate::video::ffmpeg::local_input(&source).map_err(|e| format!("Cannot open source video: {e}"))?;
     let video_index = input
         .streams()
         .best(Type::Video)
@@ -449,7 +449,7 @@ pub fn prepare(
     };
     let duration = (input.duration() as f64 / 1_000_000.0).max(0.001);
     if destination.is_file() {
-        let cached = format::input(&destination).map_err(|e| e.to_string())?;
+        let cached = crate::video::ffmpeg::local_input(&destination).map_err(|e| e.to_string())?;
         let track = cached
             .streams()
             .best(Type::Video)
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg CLI and Windows Media Foundation; run explicitly on Windows"]
-    fn repair_commit_reopen_and_studio_use_the_same_compatible_range() {
+    fn repair_commit_reopen_uses_the_same_compatible_range() {
         let root = Fixture::new();
         let original = root.0.join("original.mp4");
         assert!(Command::new("ffmpeg")
@@ -701,7 +701,7 @@ mod tests {
             .to_str()
             .unwrap();
         commit_prepared_range(&directory, name, &repaired.source_revision).unwrap();
-        let reopened = format::input(&source).unwrap();
+        let reopened = crate::video::ffmpeg::local_input(&source).unwrap();
         assert_eq!(
             reopened
                 .streams()
@@ -712,18 +712,6 @@ mod tests {
             codec::Id::H264
         );
         drop(reopened);
-        let cut =
-            super::super::studio_clip::extract_studio_clip_blocking(&directory, 0.0, 1.0).unwrap();
-        let studio = format::input(&directory.join(cut.file_name)).unwrap();
-        assert_eq!(
-            studio
-                .streams()
-                .best(Type::Video)
-                .unwrap()
-                .parameters()
-                .id(),
-            codec::Id::H264
-        );
         assert_eq!(fs::read(original).unwrap(), original_bytes);
     }
 
@@ -835,7 +823,7 @@ mod tests {
         let result = prepare(&source, &output, &cancel, |_| Ok(())).unwrap();
         assert_eq!((result.width, result.height), (320, 240));
         assert!(result.has_audio);
-        let input = format::input(&result.file_path).unwrap();
+        let input = crate::video::ffmpeg::local_input(&result.file_path).unwrap();
         let audio = input.streams().best(Type::Audio).unwrap();
         assert_eq!(audio.parameters().id(), codec::Id::AAC);
         let decoder = codec::context::Context::from_parameters(audio.parameters())

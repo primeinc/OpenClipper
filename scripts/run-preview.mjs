@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { resolve, dirname } from "node:path";
 
 const variant = process.argv[2] ?? "fast";
 const targetDir = variant === "fast" ? "target-fast" : "target";
@@ -14,6 +14,10 @@ if (!existsSync(exe)) {
   process.exit(1);
 }
 
+if (process.platform === "win32") {
+  const stage = spawnSync(process.execPath, ["scripts/stage-windows-runtime-dlls.mjs", dirname(exe)], { stdio: "inherit" });
+  if (stage.status !== 0) process.exit(stage.status ?? 1);
+}
 const child = spawn(exe, [], {
   detached: true,
   stdio: ["ignore", "pipe", "pipe"],

@@ -1,6 +1,6 @@
-import * as Sentry from "@sentry/react";
+import { recordLocalDiagnostic } from "../../../shared/utils/local-diagnostics.util";
 import type { ClipperQualityPreset, ClipperResolutionCap } from "../settings/settings.util";
-import { errorMessageOf, isDiskFullError } from "./disk-full-error.util";
+import { isDiskFullError } from "./disk-full-error.util";
 
 export interface RenderDiagnostics {
   stage?: "preflight" | "configure" | "encode" | "finalize";
@@ -43,28 +43,15 @@ export function createRenderFailureReporter(
     reported.set(error, (formats ?? new Set()).add(context.formatId));
 
     try {
-      if (isDiskFullError(error)) {
-        // Environment condition, not a bug: keep one grouped warning to track how often it happens.
-        Sentry.captureMessage("Disk full", {
-          level: "warning",
-          fingerprint: ["disk-full", "clipper-render"],
-          tags: { feature: "clipper-render", operation, disk_full: "true" },
-          extra: { message: errorMessageOf(error) },
-        });
-        return;
-      }
-      Sentry.captureException(error instanceof Error ? error : new Error(String(error)), {
-        // Distinguish identical encoder failures from simultaneous output formats.
-        fingerprint: ["{{ default }}", "clipper-render", operation, context.formatId ?? "setup"],
-        tags: {
-          feature: "clipper-render",
-          operation,
-          ...(context.formatId ? { format: context.formatId } : {}),
-        },
-        contexts: { render: { operation, ...context } },
+      recordLocalDiagnostic(isDiskFullError(error) ? "render-disk-full" : "render-failed", {
+        operation, stage: context.stage, sourceKind: context.sourceKind,
+        width: context.source?.width ?? context.sample?.width,
+        height: context.source?.height ?? context.sample?.height,
+        requestedWidth: context.requestedWidth, requestedHeight: context.requestedHeight,
+        audioMode: context.audio?.mode,
       });
     } catch {
-      // Telemetry must not replace the render error or interrupt export cleanup.
+      // Diagnostics must not replace the render error or interrupt export cleanup.
     }
   };
 }

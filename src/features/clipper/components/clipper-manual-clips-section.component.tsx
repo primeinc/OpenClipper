@@ -22,8 +22,8 @@ export function ClipperManualClipsSection({
   onSelectClip,
   onDeleteManualClip,
   onUpsertManualClip,
-  onOpenInStudio,
-  openingInStudio = false,
+  onExportEditPackage,
+  exportingEditPackage = false,
   rangeWords,
   collageRegions,
   disabledCollageRegionIds,
@@ -67,8 +67,8 @@ export function ClipperManualClipsSection({
             onSelectClip={onSelectClip}
             onDeleteClip={onDeleteManualClip}
             onEditClip={canAuthor ? (index) => openEditor({ mode: "edit", clipIndex: index }) : undefined}
-            onOpenInStudio={onOpenInStudio}
-            openingInStudio={openingInStudio}
+            onExportEditPackage={onExportEditPackage}
+            exportingEditPackage={exportingEditPackage}
             hideTitle
             {...transcriptProps}
           />

@@ -1,449 +1,164 @@
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-
-use axum::{
-    Json, Router,
-    body::Body,
-    extract::{Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService,
-    session::local::LocalSessionManager,
-};
+//! Optional authenticated loopback transport. No Studio or media routes.
+use std::{sync::Arc, time::Duration};
+use axum::{Router, extract::{Request, State as AxumState}, http::{HeaderMap, StatusCode, header}, middleware::{self, Next}, response::{IntoResponse, Response}};
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
 use sea_orm::DatabaseConnection;
-use tauri::AppHandle;
-use tokio_util::io::ReaderStream;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio_util::sync::CancellationToken;
-
-use crate::clipper::data::{clipper_project_data_dir, validate_export_file_name};
-use crate::clipper::exports_notify::{ClipperExportsChangedEvent, enqueue_exports_changed};
 use crate::mcp::server::OpenClipperMcpServer;
-use crate::video::ffmpeg::studio_clip::is_studio_clip_file_name;
+use crate::storage::database::LocalDb;
 
-pub const DEFAULT_MCP_HTTP_PORT: u16 = 12742;
+#[derive(Clone, Serialize)]
+pub struct HttpConnection { url: String, token: String }
+#[derive(Clone)]
+struct AuthState { token: Arc<str>, host: Arc<str>, cancel: CancellationToken }
 
-const MCP_SESSION_KEEP_ALIVE_SECS: u64 = 3600;
-
-const STUDIO_IMPORT_JSON: &str = "clipper-studio-import.json";
-const STUDIO_IMPORT_VIDEO: &str = "clip-trimmed.mp4";
-const STUDIO_IMPORT_THUMBS_INDEX: &str = "clip-thumbnails.json";
-const STUDIO_IMPORT_THUMBS_PACK: &str = "clip-thumbnails.ndjson";
-
-fn is_studio_thumb_jpeg(file_name: &str) -> bool {
-    let Some(rest) = file_name.strip_prefix("thumb-") else {
-        return false;
-    };
-    let Some(digits) = rest.strip_suffix(".jpg") else {
-        return false;
-    };
-    digits.len() == 4 && digits.chars().all(|c| c.is_ascii_digit())
+fn authorize(headers: &HeaderMap, auth: &AuthState) -> Result<(), StatusCode> {
+    if auth.cancel.is_cancelled() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+    // Native MCP clients only, not pages in a user's browser.
+    if headers.contains_key(header::ORIGIN) { return Err(StatusCode::FORBIDDEN); }
+    if headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(auth.host.as_ref()) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let provided = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ")).ok_or(StatusCode::UNAUTHORIZED)?;
+    let expected = auth.token.as_bytes();
+    if provided.len() != expected.len() { return Err(StatusCode::UNAUTHORIZED); }
+    let difference = provided.as_bytes().iter().zip(expected).fold(0u8, |diff,(a,b)| diff | (a ^ b));
+    if difference != 0 { return Err(StatusCode::UNAUTHORIZED); }
+    Ok(())
 }
 
-const ALLOWED_STUDIO_ORIGINS_EXACT: &[&str] = &["https://studio.grepcut.com"];
+async fn authenticate(AxumState(auth): AxumState<AuthState>, request: Request, next: Next) -> Response {
+    if let Err(status) = authorize(request.headers(), &auth) { return status.into_response(); }
+    tokio::select! {
+        biased;
+        _ = auth.cancel.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = next.run(request) => response,
+    }
+}
 
-const DEFAULT_CORS_ALLOW_HEADERS: &str = "Content-Type, Range";
-
-#[derive(Clone)]
-pub struct McpHttpServer {
-    pub base_url: String,
-    pub port: u16,
+struct Running {
+    connection: HttpConnection,
     cancel: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
 }
-
-impl McpHttpServer {
-    pub fn cancel(&self) {
-        self.cancel.cancel();
+impl Drop for Running {
+    fn drop(&mut self) { self.cancel.cancel(); self.task.abort(); }
+}
+#[derive(Default)]
+struct HttpInner {
+    running: Option<Running>,
+    revision: u64,
+}
+impl HttpInner {
+    fn stop(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.running.take();
+    }
+    fn clear_finished(&mut self) {
+        if self.running.as_ref().is_some_and(|r| r.task.is_finished()) { self.stop(); }
+    }
+    fn check_confirmation(&self, revision: u64) -> Result<(), String> {
+        if self.revision != revision { return Err("HTTP MCP permission changed during confirmation".into()); }
+        Ok(())
     }
 }
+#[derive(Default)]
+pub struct McpHttpState(tokio::sync::Mutex<HttpInner>);
 
-#[derive(Clone)]
-struct StudioImportState {
-    app: AppHandle,
-}
-
-fn allowed_hosts_for_port(port: u16) -> Vec<String> {
-    vec![
-        "127.0.0.1".to_string(),
-        format!("127.0.0.1:{port}"),
-        "localhost".to_string(),
-        format!("localhost:{port}"),
-        "::1".to_string(),
-    ]
-}
-
-fn origin_allowed(origin: &str) -> bool {
-    if ALLOWED_STUDIO_ORIGINS_EXACT
-        .iter()
-        .any(|allowed| *allowed == origin)
-    {
-        return true;
-    }
-    is_local_studio_origin(origin)
-}
-
-fn is_local_studio_origin(origin: &str) -> bool {
-    let rest = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"));
-    let Some(rest) = rest else {
-        return false;
-    };
-
-    let host = match rest.split_once('/') {
-        Some((host, path)) if path.is_empty() => host,
-        None => rest,
-        Some(_) => return false,
-    };
-
-    let (hostname, port) = if let Some(hostname) = host.strip_prefix("[::1]") {
-        if hostname.is_empty() {
-            (true, None)
-        } else if let Some(port) = hostname.strip_prefix(':') {
-            (true, Some(port))
-        } else {
-            return false;
-        }
-    } else if let Some((name, port)) = host.split_once(':') {
-        (name == "localhost" || name == "127.0.0.1", Some(port))
-    } else {
-        (host == "localhost" || host == "127.0.0.1", None)
-    };
-
-    if !hostname {
-        return false;
-    }
-    match port {
-        None => true,
-        Some(port) => !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()),
-    }
-}
-
-fn cors_allow_headers(request_headers: &HeaderMap) -> HeaderValue {
-    request_headers
-        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| HeaderValue::from_str(value).ok())
-        .unwrap_or_else(|| HeaderValue::from_static(DEFAULT_CORS_ALLOW_HEADERS))
-}
-
-fn cors_headers_for_request(request_headers: &HeaderMap) -> HeaderMap {
-    let origin = request_origin(request_headers);
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::VARY,
-        HeaderValue::from_static("Origin, Access-Control-Request-Headers"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, OPTIONS"),
-    );
-    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, cors_allow_headers(request_headers));
-    headers.insert(
-        HeaderName::from_static("access-control-allow-private-network"),
-        HeaderValue::from_static("true"),
-    );
-    if let Some(origin) = origin.filter(|o| origin_allowed(o)) {
-        if let Ok(value) = HeaderValue::from_str(origin) {
-            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
-        }
-    }
-    headers
-}
-
-fn apply_cors(mut response: Response, request_headers: &HeaderMap) -> Response {
-    let cors = cors_headers_for_request(request_headers);
-    let headers = response.headers_mut();
-    for (key, value) in cors.iter() {
-        headers.insert(key, value.clone());
-    }
-    response
-}
-
-fn request_origin(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-}
-
-fn is_safe_project_id(project_id: &str) -> bool {
-    !project_id.is_empty()
-        && project_id.len() <= 128
-        && project_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn is_whitelisted_studio_import_file(file_name: &str) -> bool {
-    file_name == STUDIO_IMPORT_JSON
-        || file_name == STUDIO_IMPORT_VIDEO
-        || is_studio_clip_file_name(file_name)
-        || is_studio_snapshot_file(file_name)
-        || file_name == STUDIO_IMPORT_THUMBS_INDEX
-        || file_name == STUDIO_IMPORT_THUMBS_PACK
-        || is_studio_thumb_jpeg(file_name)
-}
-
-fn is_studio_snapshot_file(name: &str) -> bool {
-    let is_id = |s: &str| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit());
-    for (prefix, suffix) in [
-        ("clipper-studio-import-", ".json"),
-        ("clip-thumbnails-", ".json"),
-        ("clip-thumbnails-", ".ndjson"),
-    ] {
-        if let Some(id) = name.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix)) {
-            return is_id(id);
-        }
-    }
-    name.strip_prefix("thumb-")
-        .and_then(|s| s.strip_suffix(".jpg"))
-        .and_then(|s| s.split_once('-'))
-        .is_some_and(|(id, frame)| {
-            is_id(id) && frame.len() >= 4 && frame.bytes().all(|c| c.is_ascii_digit())
-        })
-}
-
-fn content_type_for_file(file_name: &str) -> &'static str {
-    if file_name.ends_with(".json") {
-        "application/json; charset=utf-8"
-    } else if file_name.ends_with(".ndjson") {
-        "application/x-ndjson; charset=utf-8"
-    } else if file_name.ends_with(".mp4") {
-        "video/mp4"
-    } else if file_name.ends_with(".jpg") || file_name.ends_with(".jpeg") {
-        "image/jpeg"
-    } else {
-        "application/octet-stream"
-    }
-}
-
-async fn handle_exports_changed(Json(detail): Json<ClipperExportsChangedEvent>) -> StatusCode {
-    enqueue_exports_changed(detail);
-    StatusCode::NO_CONTENT
-}
-
-async fn handle_studio_import_health(headers: HeaderMap) -> Response {
-    apply_cors((StatusCode::OK, "ok").into_response(), &headers)
-}
-
-async fn handle_studio_import_health_options(headers: HeaderMap) -> Response {
-    apply_cors(StatusCode::NO_CONTENT.into_response(), &headers)
-}
-
-async fn handle_studio_import_options(
-    Path((_project_id, _file)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    apply_cors(StatusCode::NO_CONTENT.into_response(), &headers)
-}
-
-async fn handle_studio_import_file(
-    State(state): State<StudioImportState>,
-    Path((project_id, file_name)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let respond = |response: Response| apply_cors(response, &headers);
-
-    if !is_safe_project_id(&project_id) {
-        return respond((StatusCode::BAD_REQUEST, "invalid project id").into_response());
-    }
-    if validate_export_file_name(&file_name).is_err()
-        || !is_whitelisted_studio_import_file(&file_name)
-    {
-        return respond((StatusCode::NOT_FOUND, "file not found").into_response());
-    }
-
-    let path: PathBuf = match clipper_project_data_dir(&state.app, &project_id) {
-        Ok(dir) => dir.join(&file_name),
-        Err(_) => {
-            return respond((StatusCode::NOT_FOUND, "project data not found").into_response());
-        }
-    };
-
-    if !path.is_file() {
-        return respond((StatusCode::NOT_FOUND, "file not found").into_response());
-    }
-
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(_) => {
-            return respond((StatusCode::NOT_FOUND, "file not found").into_response());
-        }
-    };
-
-    let len = match file.metadata().await {
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
-    };
-    let stream = ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type_for_file(&file_name)),
-    );
-    if len > 0 {
-        if let Ok(value) = HeaderValue::from_str(&len.to_string()) {
-            response.headers_mut().insert(header::CONTENT_LENGTH, value);
-        }
-    }
-    respond(response)
-}
-
-pub async fn start_mcp_http_server(
-    app: AppHandle,
-    database: Arc<DatabaseConnection>,
-    port: u16,
-) -> Result<McpHttpServer, String> {
-    let app_for_mcp = app.clone();
-    let app_for_studio = app.clone();
-    crate::clipper::exports_notify::spawn_exports_notify_listener(app);
-
+async fn start(database: Arc<DatabaseConnection>) -> Result<Running,String> {
+    // The OS chooses an available loopback port. No env override or LAN binding.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e|e.to_string())?;
+    let addr = listener.local_addr().map_err(|e|e.to_string())?;
+    let host = addr.to_string();
+    let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let cancel = CancellationToken::new();
     let config = StreamableHttpServerConfig::default()
-        .with_cancellation_token(cancel.clone())
-        .with_json_response(true)
-        .with_allowed_hosts(allowed_hosts_for_port(port));
-
-    let mut session_manager = LocalSessionManager::default();
-    session_manager.session_config.keep_alive =
-        Some(Duration::from_secs(MCP_SESSION_KEEP_ALIVE_SECS));
-
-    let service: StreamableHttpService<OpenClipperMcpServer, LocalSessionManager> =
-        StreamableHttpService::new(
-            move || Ok(OpenClipperMcpServer::with_app(database.clone(), app_for_mcp.clone())),
-            Arc::new(session_manager),
-            config,
-        );
-
-    let studio_state = StudioImportState {
-        app: app_for_studio,
-    };
-
-    let studio_router = Router::new()
-        .route(
-            "/studio-import/health",
-            get(handle_studio_import_health).options(handle_studio_import_health_options),
-        )
-        .route(
-            "/studio-import/{project_id}/{file}",
-            get(handle_studio_import_file).options(handle_studio_import_options),
-        )
-        .with_state(studio_state);
-
-    let router = Router::new()
-        .route(
-            "/mcp/internal/exports-changed",
-            post(handle_exports_changed),
-        )
-        .merge(studio_router)
-        .nest_service("/mcp", service);
-
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|error| format!("MCP HTTP bind failed on {addr}: {error}"))?;
-
-    let base_url = format!("http://{addr}/mcp");
+        .with_cancellation_token(cancel.clone()).with_json_response(true)
+        .with_allowed_hosts(vec![host.clone()]);
+    let mut manager = LocalSessionManager::default();
+    manager.session_config.keep_alive = Some(Duration::from_secs(300));
+    let service: StreamableHttpService<OpenClipperMcpServer, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(OpenClipperMcpServer::new(database.clone())), Arc::new(manager), config);
+    let auth = AuthState { token: Arc::from(token.as_str()), host: Arc::from(host.as_str()), cancel: cancel.clone() };
+    let router = Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(auth,authenticate));
     let shutdown = cancel.clone();
-
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                shutdown.cancelled_owned().await;
-            })
-            .await
-        {
-            log::error!("Open Clipper MCP HTTP server stopped: {error}");
-        }
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener,router).with_graceful_shutdown(shutdown.cancelled_owned()).await;
     });
-
-    log::info!("Open Clipper MCP HTTP listening on {base_url}");
-    log::info!("Open Clipper studio-import on http://{addr}/studio-import/");
-
-    Ok(McpHttpServer {
-        base_url,
-        port,
-        cancel,
-    })
+    Ok(Running { connection:HttpConnection{url:format!("http://{host}/mcp"),token},cancel,task })
 }
 
-pub fn resolve_mcp_http_port() -> u16 {
-    std::env::var("OPEN_CLIPPER_MCP_PORT")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(DEFAULT_MCP_HTTP_PORT)
+#[tauri::command]
+pub async fn get_mcp_http_connection(state: State<'_,McpHttpState>) -> Result<Option<HttpConnection>,String> {
+    let mut current = state.0.lock().await;
+    current.clear_finished();
+    Ok(current.running.as_ref().map(|r|r.connection.clone()))
+}
+
+#[tauri::command]
+pub async fn set_mcp_http_enabled(app:AppHandle, db:State<'_,LocalDb>, state:State<'_,McpHttpState>, enabled:bool)
+    -> Result<Option<HttpConnection>,String> {
+    let revision = {
+        let mut current=state.0.lock().await;
+        if !enabled { current.stop(); return Ok(None); }
+        current.clear_finished();
+        if let Some(r)=current.running.as_ref() { return Ok(Some(r.connection.clone())); }
+        current.revision
+    };
+    // Do not hold the state lock across a native dialog. Revocation must
+    // invalidate a pending confirmation rather than waiting for it.
+    let approved=tauri::async_runtime::spawn_blocking(move||app.dialog()
+        .message("Start a loopback-only MCP HTTP service for this session? Clients must know its random bearer token. Only projects with explicit MCP access are exposed. External clients may forward approved data elsewhere. Stop HTTP in Settings to revoke the token.")
+        .title("Enable local HTTP MCP").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show())
+        .await.map_err(|_|"Privacy confirmation failed".to_string())?;
+    if !approved {return Err("HTTP MCP enable cancelled".into());}
+    let mut current=state.0.lock().await;
+    current.check_confirmation(revision)?;
+    let running=start(Arc::new(db.database.clone())).await?;
+    let connection=running.connection.clone();
+    current.revision = current.revision.wrapping_add(1);
+    current.running=Some(running);
+    Ok(Some(connection))
 }
 
 #[cfg(test)]
-mod tests {
+mod privacy_http_tests {
     use super::*;
-
     #[test]
-    fn studio_snapshot_allowlist_accepts_bundles_but_not_internal_files() {
-        let id = "0123456789abcdef0123456789abcdef";
-        for name in [
-            format!("clipper-studio-import-{id}.json"),
-            format!("clip-thumbnails-{id}.json"),
-            format!("clip-thumbnails-{id}.ndjson"),
-            format!("thumb-{id}-0000.jpg"),
-            format!("thumb-{id}-10000.jpg"),
-            format!("clip-studio-v2-{}.mp4", "a".repeat(64)),
-            "clipper-studio-import.json".to_string(),
-            "clip-trimmed.mp4".to_string(),
-        ] {
-            assert!(is_whitelisted_studio_import_file(&name), "{name}");
-        }
-        for name in [
-            format!("../clipper-studio-import-{id}.json"),
-            format!("clipper-studio-import-{id}.json.part"),
-            format!("clip-thumbnails-{id}.cache"),
-            "clip-thumbnails-xyz.json".to_string(),
-            format!("thumb-{id}-../0000.jpg"),
-            format!("clip-studio-v2-{}.part.mp4", "a".repeat(64)),
-        ] {
-            assert!(!is_whitelisted_studio_import_file(&name), "{name}");
-        }
+    fn stop_invalidates_pending_enable_even_when_already_off() {
+        let mut inner = HttpInner::default();
+        let revision = inner.revision;
+        inner.stop();
+        assert!(inner.running.is_none());
+        assert!(inner.check_confirmation(revision).is_err());
+        assert!(inner.check_confirmation(inner.revision).is_ok());
     }
-
-    #[test]
-    fn allows_exact_prod_studio_origin() {
-        assert!(origin_allowed("https://studio.grepcut.com"));
-    }
-
-    #[test]
-    fn allows_local_studio_origins_any_port() {
-        for origin in [
-            "https://localhost:5173",
-            "http://localhost:5173",
-            "https://127.0.0.1:5173",
-            "http://127.0.0.1:5173",
-            "https://localhost:5174",
-            "http://[::1]:5173",
-            "https://[::1]",
-            "http://localhost",
-        ] {
-            assert!(origin_allowed(origin), "expected allow {origin}");
-        }
-    }
-
-    #[test]
-    fn rejects_non_studio_origins() {
-        for origin in [
-            "https://evil.example",
-            "https://studio.grepcut.com.evil",
-            "https://localhost.attacker.com",
-            "ftp://localhost:5173",
-            "https://192.168.1.1:5173",
-            "https://localhost:5173/extra",
-        ] {
-            assert!(!origin_allowed(origin), "expected reject {origin}");
-        }
+    #[tokio::test]
+    async fn live_loopback_requires_token_and_rejects_browser_origins_and_studio_routes() {
+        let path=std::env::temp_dir().join(format!("mcp-privacy-{}.sqlite3",uuid::Uuid::new_v4()));
+        let db=crate::storage::database::connect_database_at_path(path.clone()).await.unwrap();
+        let running=start(Arc::new(db.database.clone())).await.unwrap();
+        let url=running.connection.url.clone();
+        let token=running.connection.token.clone();
+        let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let payload=serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}});
+        let request=||client.post(&url).header("accept","application/json, text/event-stream").json(&payload);
+        assert_eq!(request().send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+        assert_eq!(request().bearer_auth("wrong").send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+        assert_eq!(request().bearer_auth(&token).header("origin","https://example.invalid").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+        assert_eq!(request().bearer_auth(&token).header("host","example.invalid").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+        assert!(request().bearer_auth(&token).send().await.unwrap().status().is_success());
+        let studio=url.replace("/mcp","/studio-import/health");
+        assert_eq!(client.get(studio).bearer_auth(&token).send().await.unwrap().status(),StatusCode::NOT_FOUND);
+        drop(running);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let fresh=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        assert!(fresh.post(&url).bearer_auth(&token).send().await.is_err());
+        db.database.close().await.unwrap();
+        let _=std::fs::remove_file(path);
     }
 }

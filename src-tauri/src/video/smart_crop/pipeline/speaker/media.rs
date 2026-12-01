@@ -33,7 +33,7 @@ pub(super) struct Reader {
 
 impl Reader {
     pub fn open(path: &str) -> Result<Self> {
-        let input = format::input(path)?;
+        let input = crate::video::ffmpeg::local_input(path)?;
         let v = input.streams().best(Type::Video).context("missing video")?;
         let a = input.streams().best(Type::Audio).context("missing audio")?;
         let video = codec::context::Context::from_parameters(v.parameters())?

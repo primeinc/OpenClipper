@@ -32,7 +32,7 @@ export function ClipperOwnerListRow({ owner, onOpen }: ClipperOwnerListRowProps)
             {owner.name}
           </SecondaryMainTitle>
           <Text fontSize="xs" color={theme.text.muted}>
-            {owner.projectCount} projects · {owner.channelCount} channels
+            {owner.projectCount} projects
           </Text>
         </VStack>
 

@@ -1,14 +1,14 @@
-import type { SocialPublishablePlatform } from "../../../services/types/social-auth.types";
+import type { SocialPublishablePlatform } from "./formats.util";
 import type {
   ClipperExportMapItem,
   ClipperExportPublishRecord,
 } from "../persistence/clipper-export-db-api.util";
-import { PLATFORM_LABELS } from "../components/clipper-social-publish-dialog.constants";
+const PLATFORM_LABELS: Record<SocialPublishablePlatform, string> = { youtube:"YouTube", x:"X", tiktok:"TikTok", instagram:"Instagram", threads:"Threads", facebook:"Facebook" };
 import { getPublishTargetsForFormat } from "./formats.util";
 
 export const MAP_IN_APP_PUBLISH_PLATFORMS: readonly SocialPublishablePlatform[] = [
-  "tiktok",
   "youtube",
+  "x",
 ];
 
 const MAP_IN_APP_PUBLISH_PLATFORM_SET = new Set<string>(MAP_IN_APP_PUBLISH_PLATFORMS);
@@ -30,7 +30,7 @@ export function isFolderOnlyFormat(formatId: string): boolean {
   return getMapPublishTargets(formatId).length === 0;
 }
 
-/** TikTok / YouTube first, folder-only platforms last, then clip index. */
+/** Direct provider targets first, folder-only platforms last, then clip index. */
 export function compareMapPublishExports(
   a: Pick<ClipperExportMapItem, "formatId" | "clipIndex" | "formatLabel">,
   b: Pick<ClipperExportMapItem, "formatId" | "clipIndex" | "formatLabel">,
@@ -43,7 +43,7 @@ export function compareMapPublishExports(
 }
 
 export function mapPublishPlatformLabel(platform: string, formatId: string): string {
-  if (platform === "youtube" && getMapPublishTargets(formatId).includes("tiktok")) {
+  if (platform === "youtube" && formatId === "vertical-short") {
     return "YouTube Shorts";
   }
   return PLATFORM_LABELS[platform as SocialPublishablePlatform] ?? platform;

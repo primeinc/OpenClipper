@@ -1,3 +1,4 @@
+import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import { useEffect, useId, useRef, useState } from "react";
 import { Box, HStack, Link, Text, VStack } from "@chakra-ui/react";
 import { CheckCircle2, Youtube } from "lucide-react";
@@ -5,7 +6,6 @@ import { MainButton } from "../../../shared/components/buttons/main-button.compo
 import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
 import { ThemedCheckbox } from "../../../shared/components/ui/themed-checkbox.component";
 import { ThemedInput } from "../../../shared/components/ui/themed-input.component";
-import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import {
   downloadYouTubeSource,
   getYouTubeImportVersion,
@@ -263,18 +263,7 @@ export function ClipperSourcePicker({
             )}
 
             <HStack justify="space-between" flexWrap="wrap" gap={3}>
-              <Link
-                href={YOUTUBE_IMPORT_TERMS} color={theme.text.muted} fontSize="sm"
-                textDecoration="underline" textUnderlineOffset="3px"
-                transition="color 0.2s"
-                _hover={{ color: theme.text.primary }}
-                _focusVisible={{ outline: "2px solid", outlineColor: theme.text.primary, outlineOffset: "2px", borderRadius: "sm" }}
-                onClick={(event) => {
-                event.preventDefault();
-                void openExternalUrl(YOUTUBE_IMPORT_TERMS).catch(() => {});
-              }}>
-                Open Clipper import terms
-              </Link>
+              <Text fontSize="xs"><button type="button" onClick={()=>void openExternalUrl(YOUTUBE_IMPORT_TERMS).catch(error=>window.alert(String(error)))}>Import terms</button></Text>
               {progress ? (
                 <OutlinedActionButton type="button" onClick={() => controller.current?.abort()}>
                   Cancel import

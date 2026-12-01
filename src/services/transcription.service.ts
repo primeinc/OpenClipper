@@ -19,6 +19,7 @@ import {
   createTauriNativeJobId,
   runTauriNativeJob,
 } from "../shared/utils/tauri-native-jobs.util";
+import { authorizeCloudOperation, finishCloudOperation, getCloudPermission } from "./project-cloud-privacy.service";
 import { transcriptionApiKeysService } from "./transcription-api-keys.service";
 import {
   GROQ_WHISPER_MODEL,
@@ -26,7 +27,6 @@ import {
   transcribeCloudAudioChunks,
 } from "./cloud-transcription.service";
 import type { GroqWhisperModel } from "./groq-whisper-models.util";
-import { prepareCloudAudioChunks } from "./cloud-transcribe-audio.util";
 import type { ClipperTranscriptionEngine } from "../features/clipper/settings/settings.util";
 
 const NAMESPACE = "transcription";
@@ -200,79 +200,57 @@ export const transcriptionService = {
       }
 
       if (isCloudTranscriptionEngine(engine)) {
-        const apiKey = await transcriptionApiKeysService.get(engine);
-        if (!apiKey) {
+        const keyStatus = await transcriptionApiKeysService.getPublic(engine);
+        if (!keyStatus.isKeyConfigured) {
           throw new Error(
             `Configure your ${engine === "groq" ? "Groq" : "OpenRouter"} API key in Settings before transcribing.`,
           );
         }
-        const clipDurationSec =
-          options?.clipEndSec != null && options?.clipStartSec != null
-            ? options.clipEndSec - options.clipStartSec
-            : null;
+        if (!(await getCloudPermission(projectId, engine)).enabled) {
+          throw new Error("Cloud provider is disabled for this project.");
+        }
         const preparedAudioPath = await prepareAudioForCloud(audioPath, {
           signal: options?.signal,
           isolateVocals,
           onProgress: options?.onProgress,
         });
-        if (options?.signal?.aborted) {
-          throw new DOMException("Conversion aborted", "AbortError");
-        }
-        if (clipDurationSec == null || clipDurationSec <= 0) {
-          throw new Error("Cloud transcription requires a valid clip duration.");
-        }
-        options?.onProgress?.({
-          phase: "compressing_audio",
-          chunkIndex: 0,
-          chunkCount: 0,
-          ratio: 0,
-          provider: engine,
-        });
-        const cloudChunks = await prepareCloudAudioChunks(
-          preparedAudioPath,
-          clipDurationSec,
-          {
-            signal: options?.signal,
-            onProgress: (ratio, chunkIndex, chunkCount) => {
-              options?.onProgress?.({
-                phase: "compressing_audio",
-                chunkIndex,
-                chunkCount,
-                ratio,
-                provider: engine,
-              });
+        options?.signal?.throwIfAborted();
+        const fileName = preparedAudioPath.split(/[\\/]/).pop();
+        if (!fileName) throw new Error("Prepared project audio is unavailable.");
+        const permit = await authorizeCloudOperation(projectId, engine, "transcription", options?.signal, fileName);
+        try {
+          const transcription = await transcribeCloudAudioChunks(
+            permit,
+            engine,
+            mediaFileId,
+            {
+              signal: permit.signal,
+              groqModel: options?.groqModel,
+              onProgress: (phase, ratio, chunkIndex, chunkCount) => {
+                options?.onProgress?.({
+                  phase,
+                  chunkIndex,
+                  chunkCount,
+                  ratio,
+                  provider: engine,
+                });
+              },
             },
-          },
-        );
-        const transcription = await transcribeCloudAudioChunks(
-          engine,
-          apiKey,
-          cloudChunks,
-          mediaFileId,
-          {
-            signal: options?.signal,
-            groqModel: options?.groqModel,
-            onProgress: (phase, ratio, chunkIndex, chunkCount) => {
-              options?.onProgress?.({
-                phase,
-                chunkIndex,
-                chunkCount,
-                ratio,
-                provider: engine,
-              });
-            },
-          },
-        );
-        debugLogger.log("transcription", `${engine} cloud transcription success`, {
-          mediaFileId,
-          durationMs: Date.now() - startTime,
-        });
-        return cacheTranscription(
-          projectId,
-          mediaFileId,
-          cacheKey,
-          transcription,
-        );
+          );
+          debugLogger.log("transcription", `${engine} cloud transcription success`, {
+            mediaFileId,
+            durationMs: Date.now() - startTime,
+          });
+          permit.signal.throwIfAborted();
+          return cacheTranscription(
+            projectId,
+            mediaFileId,
+            cacheKey,
+            transcription,
+          );
+        } finally {
+          finishCloudOperation(permit);
+        }
       }
 
       if (options?.signal?.aborted) {

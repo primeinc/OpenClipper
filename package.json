@@ -4,6 +4,10 @@
   "version": "26.11.7",
   "license": "MIT",
   "type": "module",
+  "allowScripts": {
+    "esbuild@0.28.1": true,
+    "fsevents@2.3.3": false
+  },
   "scripts": {
     "postinstall": "patch-package",
     "dev": "vite",
@@ -18,7 +22,7 @@
     "tauri": "tauri",
     "tauri:dev": "node scripts/run-tauri.mjs dev",
     "tauri:build": "node scripts/run-tauri.mjs build",
-    "tauri:build:fast": "cross-env OPEN_CLIPPER_REPLAY_DUMP=1 CARGO_TARGET_DIR=target-fast CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_INCREMENTAL=true CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_STRIP=none node scripts/run-tauri.mjs build --no-bundle",
+    "tauri:build:fast": "cross-env CARGO_TARGET_DIR=target-fast CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_INCREMENTAL=true CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_STRIP=none node scripts/run-tauri.mjs build --no-bundle",
     "tauri:preview": "node scripts/run-preview.mjs release",
     "tauri:preview:fast": "node scripts/run-preview.mjs fast",
     "tauri:build:preview": "npm run tauri:build && npm run tauri:preview",
@@ -27,15 +31,8 @@
     "models:manifest": "python models_automation\\models_manager.py manifest",
     "models:prepare": "python models_automation\\models_manager.py prepare",
     "models:verify": "python models_automation\\models_manager.py verify",
-    "models:promote": "python models_automation\\models_manager.py promote",
-    "models:rollback": "python models_automation\\models_manager.py rollback",
     "models:status": "python models_automation\\models_manager.py status",
-    "release:prepare": "python release_automation\\release_manager.py prepare",
-    "release:verify-build": "python release_automation\\release_manager.py verify-build",
-    "release:promote": "python release_automation\\release_manager.py promote --base-url https://updates.openclipper.grepcut.com --notes \"Open Clipper desktop release\"",
-    "release:desktop": "npm run release:prepare && npm run tauri:build && npm run release:verify-build",
-    "release:msix": "node scripts/release-msix.mjs",
-    "release:clean-install": "powershell -ExecutionPolicy Bypass -File release_automation\\clean-install.ps1"
+    "release:desktop": "npm run tauri:build"
   },
   "dependencies": {
     "@chakra-ui/react": "^3.24.2",
@@ -49,7 +46,6 @@
     "@fontsource/poppins": "^5.3.0",
     "@fontsource/rajdhani": "^5.3.0",
     "@mediabunny/mp3-encoder": "1.50.8",
-    "@sentry/react": "^10.69.0",
     "@tauri-apps/api": "^2.10.1",
     "@tauri-apps/plugin-dialog": "^2.7.0",
     "@tauri-apps/plugin-opener": "^2",
@@ -74,7 +70,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@sentry/bundler-plugins": "^11.11.0",
     "@tauri-apps/cli": "^2.10.1",
     "@types/js-cookie": "^3.0.6",
     "@types/node": "^26.1.1",

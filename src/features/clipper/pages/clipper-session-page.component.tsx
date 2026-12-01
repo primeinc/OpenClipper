@@ -3,7 +3,6 @@ import { Box, Center, Text, VStack } from "@chakra-ui/react";
 import { useNavigate, useParams } from "react-router-dom";
 import { projectsService, type Project } from "../../../services/projects.service";
 import { BackLink } from "../../../shared/components/back-link.component";
-import { useAuth } from "../../../shared/hooks/use-auth.hook";
 import { ClipperLayout } from "../components/clipper-layout.component";
 import { ClipperProjectLoadingPanel } from "../components/clipper-project-loading-panel.component";
 import { ClipperSessionView } from "./clipper-session-view.component";
@@ -61,7 +60,7 @@ export function ClipperSessionPage() {
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const { theme } = useClipperUi();
-  const { token } = useAuth();
+  const token = null;
 
   const [project, setProject] = useState<Project | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -82,7 +81,7 @@ export function ClipperSessionPage() {
     let cancelled = false;
     setLoadingProject(true);
     setProjectError(null);
-    setFetchLoadingStatus(simpleLoadingStatus("Fetching project from server"));
+    setFetchLoadingStatus(simpleLoadingStatus("Opening local project"));
 
     void projectsService
       .getById(projectId)

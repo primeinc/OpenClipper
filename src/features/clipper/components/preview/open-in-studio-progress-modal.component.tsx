@@ -11,8 +11,8 @@ import { ClipperProgressBar } from "../clipper-progress-bar.component";
 const PHASE_LABELS: Record<OpenInStudioPhase, string> = {
   preparing: "Cutting clip…",
   thumbnails: "Generating thumbnails…",
-  staging: "Staging import…",
-  opening: "Opening Studio…",
+  staging: "Writing local package…",
+  opening: "Saving local package…",
 };
 
 interface OpenInStudioProgressModalProps {
@@ -32,7 +32,7 @@ export function OpenInStudioProgressModal({
     <StyledModal
       isOpen={isOpen}
       onClose={() => undefined}
-      title="Opening Studio"
+      title="Saving editing package"
       size="sm"
       isLoading
       closeOnOverlayClick={false}

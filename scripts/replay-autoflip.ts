@@ -1,7 +1,7 @@
 /**
  * Offline replay of the AutoFlip framing for one analysed project.
  *
- * Dev builds write `autoflip_input.json` (the exact `buildAutoFlipTrack` input)
+ * When explicitly enabled, the app writes `autoflip_input.json` (the exact `buildAutoFlipTrack` input)
  * into the project's data folder. This tool re-runs the real framing code on
  * it, so framing changes can be checked in seconds instead of re-running the
  * multi-minute native analysis.
@@ -32,7 +32,7 @@ if (!target) {
 }
 const inputPath = statSync(target).isDirectory() ? join(target, "autoflip_input.json") : target;
 if (!existsSync(inputPath)) {
-  console.error(`missing ${inputPath} — run a fresh analysis in a dev build first`);
+  console.error(`missing ${inputPath} — enable AutoFlip replay capture in Settings and run a fresh analysis first`);
   process.exit(1);
 }
 const wordsIndex = args.indexOf("--words");

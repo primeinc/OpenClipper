@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { join, isAbsolute, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 const EXCLUDED_DLLS = new Set([
   "directml.debug.dll",
@@ -8,19 +8,16 @@ const EXCLUDED_DLLS = new Set([
 
 const REQUIRED_DLLS = [
   "sherpa-onnx-c-api.dll",
+  "onnxruntime.dll",
   "onnxruntime_ort.dll",
   "DirectML.dll",
 ];
 
 const root = join(import.meta.dirname, "..");
 const tauriDir = join(root, "src-tauri");
-const profile =
-  process.env.CARGO_BUILD_PROFILE ?? process.env.CARGO_PROFILE ?? "release";
-const targetDirName = process.env.CARGO_TARGET_DIR ?? "target";
-const targetRoot = isAbsolute(targetDirName)
-  ? targetDirName
-  : join(tauriDir, targetDirName);
-const profileDir = join(targetRoot, profile);
+// build.rs stages the verified runtime here before Tauri resolves the
+// bundle resources. It is the canonical source for both preview and bundle.
+const profileDir = join(tauriDir, "resources", "win-runtime");
 const destDir = process.argv[2]
   ? resolve(process.argv[2])
   : join(tauriDir, "resources", "win-runtime");
@@ -38,7 +35,7 @@ if (process.platform !== "win32") {
 if (!existsSync(profileDir)) {
   fail(
     `Cannot stage Windows runtime DLLs: profile directory missing at ${profileDir}. ` +
-      "Run a release build before bundling.",
+      "Run a release build before staging.",
   );
 }
 
@@ -62,7 +59,7 @@ for (const name of sourceDlls) {
   const source = join(profileDir, name);
   mkdirSync(destDir, { recursive: true });
   const destination = join(destDir, name);
-  copyFileSync(source, destination);
+  if (resolve(source) !== resolve(destination)) copyFileSync(source, destination);
   staged.push(name);
 }
 

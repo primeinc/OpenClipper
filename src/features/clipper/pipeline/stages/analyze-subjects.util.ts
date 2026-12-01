@@ -11,8 +11,8 @@ import { yieldToMain } from "../../shared/yield-to-main.util";
 import {
   clipperSmartCropDataRelativePath,
   readClipperSmartCropAnalysis,
-  writeClipperAutoFlipInput,
   writeClipperFaceActionBenchmark,
+  writeClipperAutoFlipInput,
   writeClipperSmartCropAnalysis,
 } from "../../persistence/project-data-files.util";
 import { clipperLog } from "../../shared/logger.util";
@@ -240,14 +240,9 @@ export async function runAnalyzeSubjectsStage(
     degradedReason,
     enhancedIdentityFusion: true,
   };
-  if (import.meta.env.DEV || import.meta.env.VITE_CLIPPER_REPLAY_DUMP === "1") {
-    // Lets scripts/replay-autoflip.ts re-run framing offline without a new
-    // multi-minute native analysis. Dev builds and the fast preview build
-    // (`tauri:build:fast`, OPEN_CLIPPER_REPLAY_DUMP=1 via vite.config define)
-    // write it; release builds never do.
-    await writeClipperAutoFlipInput(input.projectId, autoFlipInput).catch((error) =>
-      clipperLog("autoflip replay input not written", { error: String(error) }));
-  }
+  // The existing writer enforces the session-only replay setting.
+  await writeClipperAutoFlipInput(input.projectId, autoFlipInput).catch(error =>
+    clipperLog("autoflip replay input not written", { error: String(error) }));
   const blob = buildAutoFlipTrack(autoFlipInput);
   blob.engine = "winml";
   blob.analyzerVersion = activeSpeakerAnalyzerVersion(session.detectActiveSpeaker);
@@ -287,6 +282,6 @@ async function writeFaceActionBenchmarkIfPresent(session: ClipperSession, projec
   const benchmark = session.faceActionBenchmark;
   if (!benchmark) return;
   benchmark.setMeta("subjectSampleCountFinal", session.smartCropAnalysis ? primaryAspectTrackSampleCount(session.smartCropAnalysis) : 0);
-  await writeClipperFaceActionBenchmark(projectId, benchmark.toTxt());
+  if (benchmark.isActive()) await writeClipperFaceActionBenchmark(projectId, benchmark.toTxt());
   session.faceActionBenchmark = null;
 }
