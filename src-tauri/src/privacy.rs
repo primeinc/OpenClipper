@@ -184,6 +184,7 @@ pub struct PrivacyState(tokio::sync::Mutex<ActivePermissions>);
 struct ActivePermissions {
     youtube: HashMap<String, Vec<Weak<AtomicBool>>>,
     cloud: HashMap<String, cloud::Operation>,
+    preparations: HashMap<String, cloud::Preparation>,
     cloud_sources: HashMap<(String,String),media_source::Identity>,
     keys: HashMap<String, String>,
     credential_revisions: HashMap<String, u64>,
@@ -192,6 +193,10 @@ struct ActivePermissions {
 }
 
 impl ActivePermissions {
+    fn cancel_cloud(&mut self,token:&str){
+        if let Some(preparation)=self.preparations.remove(token){preparation.cancelled.store(true,Ordering::Release);}
+        if let Some(op)=self.cloud.remove(token){op.cancel.cancel();}
+    }
     fn revoke(&mut self, project_id: &str, provider: &str) {
         if let Ok(key) = key(project_id, provider) {
             if let Some(jobs) = self.youtube.remove(&key) {
@@ -201,6 +206,7 @@ impl ActivePermissions {
             }
         }
         self.cloud_sources.remove(&(project_id.to_owned(),provider.to_owned()));
+        self.preparations.retain(|_,p|{let remove=p.project_id==project_id&&p.provider==provider;if remove{p.cancelled.store(true,Ordering::Release);} !remove});
         for job in self.publishes.values() { if job.project_id == project_id && job.provider == provider { job.cancel.cancel(); } }
         self.cloud.retain(|_, op| {
             let remove = op.project_id == project_id && op.provider == provider;
@@ -210,6 +216,7 @@ impl ActivePermissions {
     }
     fn revoke_provider(&mut self, provider: &str) {
         self.cloud_sources.retain(|(_,p),_|p!=provider);
+        self.preparations.retain(|_,p|{if p.provider==provider{p.cancelled.store(true,Ordering::Release);false}else{true}});
         for job in self.publishes.values() { if job.provider == provider { job.cancel.cancel(); } }
         self.cloud.retain(|_, op| {
             if op.provider == provider { op.cancel.cancel(); false } else { true }

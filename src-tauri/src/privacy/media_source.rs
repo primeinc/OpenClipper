@@ -1,8 +1,6 @@
 //! Identity is derived natively from the same bytes held for the operation.
 use sha2::{Digest,Sha256};
-use std::{fs::{File,OpenOptions},io::{Read,Seek,SeekFrom},path::{Path,PathBuf}};
-#[cfg(not(windows))]
-use std::io::Write;
+use std::{fs::{File,OpenOptions},io::{Read,Seek,SeekFrom,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 use tauri::{AppHandle,Manager};
 
 #[derive(Clone,Debug,Eq,PartialEq)]
@@ -20,23 +18,51 @@ pub(super) fn scoped_source(app:&AppHandle,project:&str,source:&str)->Result<Pat
     }
     Ok(path)
 }
+pub(super) fn check_cancelled(cancelled:Option<&AtomicBool>)->Result<(),String>{
+    if cancelled.is_some_and(|flag|flag.load(Ordering::Acquire)){Err("Cloud preparation cancelled".into())}else{Ok(())}
+}
+fn read_identity(file:&mut File,path:PathBuf,mut destination:Option<&mut File>,cancelled:Option<&AtomicBool>)->Result<Identity,String>{
+    let mut digest=Sha256::new();let mut size=0u64;let mut buf=vec![0u8;1024*1024];
+    loop{
+        check_cancelled(cancelled)?;
+        let n=file.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}
+        digest.update(&buf[..n]);size+=n as u64;
+        if let Some(copy)=destination.as_deref_mut(){copy.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
+    }
+    check_cancelled(cancelled)?;
+    if size==0{return Err("Source is empty".into());}
+    Ok(Identity{path,digest:format!("{:x}",digest.finalize()),size})
+}
 pub(super) fn snapshot(path:PathBuf)->Result<NativeMedia,String>{
+    snapshot_cancellable(path,None)
+}
+pub(super) fn snapshot_cancellable(path:PathBuf,cancelled:Option<&AtomicBool>)->Result<NativeMedia,String>{
+    check_cancelled(cancelled)?;
     let path=crate::infra::local_path::checked_local_file(&path)?.canonicalize().map_err(|e|e.to_string())?;
     let mut options=OpenOptions::new();options.read(true);
     #[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.share_mode(1);}
     let mut file=options.open(&path).map_err(|e|e.to_string())?;
+    #[cfg(windows)]
+    let identity=read_identity(&mut file,path,None,cancelled)?;
     #[cfg(not(windows))]
-    let mut copy=tempfile::tempfile().map_err(|e|e.to_string())?;
-    let mut digest=Sha256::new();let mut size=0u64;let mut buf=vec![0u8;1024*1024];
-    loop{
-        let n=file.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}
-        digest.update(&buf[..n]);size+=n as u64;
-        #[cfg(not(windows))]copy.write_all(&buf[..n]).map_err(|e|e.to_string())?;
-    }
-    if size==0{return Err("Source is empty".into());}
-    #[cfg(not(windows))]let mut file=copy;
+    let identity={
+        let mut copy=tempfile::tempfile().map_err(|e|e.to_string())?;
+        let identity=read_identity(&mut file,path,Some(&mut copy),cancelled)?;
+        file=copy;
+        identity
+    };
     file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
-    Ok(NativeMedia{identity:Identity{path,digest:format!("{:x}",digest.finalize()),size},file})
+    Ok(NativeMedia{identity,file})
+}
+// On non-Windows the immutable upload copy does not lock the selected path.
+// Rehash the current file after the native selection/approval, not the copy.
+#[cfg(any(not(windows),test))]
+pub(super) fn verify_current_identity(expected:&Identity,cancelled:Option<&AtomicBool>)->Result<(),String>{
+    check_cancelled(cancelled)?;
+    let path=crate::infra::local_path::checked_local_file(&expected.path)?.canonicalize().map_err(|e|e.to_string())?;
+    let mut file=File::open(&path).map_err(|e|e.to_string())?;
+    if read_identity(&mut file,path,None,cancelled)?!=*expected{return Err("Selected source changed during confirmation; select and approve it again".into());}
+    Ok(())
 }
 #[cfg(test)]
 mod privacy_tests{
@@ -46,8 +72,17 @@ mod privacy_tests{
         std::fs::write(&path,b"first").unwrap();
         let first=super::snapshot(path.clone()).unwrap();let id=first.identity.clone();
         #[cfg(windows)]assert!(std::fs::write(&path,b"other").is_err());
-        drop(first);std::fs::write(&path,b"other").unwrap();
+        assert!(super::verify_current_identity(&id,None).is_ok());
+        #[cfg(windows)]
+        drop(first);
+        std::fs::write(&path,b"other").unwrap();
+        assert!(super::verify_current_identity(&id,None).is_err());
+        #[cfg(not(windows))]
+        {let mut held=first.file;let mut bytes=Vec::new();use std::io::Read;held.read_to_end(&mut bytes).unwrap();assert_eq!(bytes,b"first");}
         let second=super::snapshot(path).unwrap();
         assert_eq!(id.size,second.identity.size);assert_ne!(id,second.identity);
+        let cancelled=std::sync::atomic::AtomicBool::new(true);
+        assert!(super::snapshot_cancellable(second.identity.path.clone(),Some(&cancelled)).is_err());
+        assert!(super::verify_current_identity(&second.identity,Some(&cancelled)).is_err());
     }
 }

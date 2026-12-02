@@ -16,6 +16,7 @@ macro_rules! invoke_handler {
             crate::privacy::cloud::get_cloud_key,
             crate::privacy::cloud::set_cloud_key,
             crate::privacy::cloud::clear_cloud_key,
+            crate::privacy::cloud::reserve_cloud_operation,
             crate::privacy::cloud::begin_cloud_operation,
             crate::privacy::cloud::finish_cloud_operation,
             crate::privacy::cloud::cloud_transcribe_chunk,

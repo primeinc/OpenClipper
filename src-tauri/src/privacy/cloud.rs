@@ -6,7 +6,7 @@ use serde::{Deserialize,Serialize};
 use sea_orm::DatabaseConnection;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
-use std::{fs::File, io::{BufReader, Cursor}, path::Path, sync::{Arc, Mutex}};
+use std::{fs::File, io::{BufReader, Cursor}, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio_util::sync::CancellationToken;
 use reqwest::multipart::{Form, Part};
@@ -77,6 +77,56 @@ pub(super) struct Operation {
     expires: Instant,
     used: bool,
     audio: Option<Arc<Mutex<CloudAudio>>>,
+}
+
+// Native-generated cancellation handle reserved before blocking preparation.
+// Reservation alone does not authorize a provider request.
+#[derive(Clone)]
+pub(super) struct Preparation {
+    pub(super) project_id: String,
+    pub(super) provider: String,
+    pub(super) cancelled: Arc<AtomicBool>,
+    purpose: String,
+    permission: ProjectPermission,
+    credential_revision: u64,
+    expires: Instant,
+    claimed: bool,
+}
+impl Preparation {
+    fn check(&self) -> Result<(),String> {
+        if self.cancelled.load(Ordering::Acquire)||self.expires<=Instant::now(){Err("Cloud preparation cancelled or expired".into())}else{Ok(())}
+    }
+}
+async fn reserve_preparation(db:&DatabaseConnection,active:&mut ActivePermissions,project_id:String,provider:String,purpose:String)->Result<String,String>{
+    endpoints(&provider)?;
+    if !matches!(purpose.as_str(),"transcription"|"credential-test"){return Err("Unknown cloud operation".into());}
+    let permission=get_permission(db,&project_id,&provider).await?;
+    if !permission.enabled{return Err("Cloud provider is disabled for this project. Enable it in Project privacy.".into());}
+    let _=available_key(active,&provider)?;
+    active.preparations.retain(|_,p| {
+        if p.check().is_err(){p.cancelled.store(true,Ordering::Release);false}else{true}
+    });
+    active.cloud.retain(|_,op| {
+        if op.expires<=Instant::now(){op.cancel.cancel();false}else{!op.cancel.is_cancelled()}
+    });
+    if active.preparations.len()+active.cloud.len()>=128{return Err("Too many cloud operations".into());}
+    let token=uuid::Uuid::new_v4().to_string();
+    let credential_revision=*active.credential_revisions.get(&provider).unwrap_or(&0);
+    active.preparations.insert(token.clone(),Preparation{project_id,provider,purpose,permission,credential_revision,
+        cancelled:Arc::new(AtomicBool::new(false)),expires:Instant::now()+Duration::from_secs(7200),claimed:false});
+    Ok(token)
+}
+fn claim_preparation(active:&mut ActivePermissions,token:&str)->Result<Preparation,String>{
+    let preparation=active.preparations.get_mut(token).ok_or("Cloud preparation is not authorized or was cancelled")?;
+    preparation.check()?;
+    if preparation.claimed{return Err("Cloud preparation already started".into());}
+    preparation.claimed=true;
+    Ok(preparation.clone())
+}
+#[tauri::command]
+pub async fn reserve_cloud_operation(db:State<'_,LocalDb>,state:State<'_,PrivacyState>,project_id:String,provider:String,purpose:String)->Result<String,String>{
+    let mut active=state.0.lock().await;
+    reserve_preparation(&db.database,&mut active,project_id,provider,purpose).await
 }
 
 fn endpoints(provider: &str) -> Result<(&'static str, &'static str), String> {
@@ -166,30 +216,43 @@ pub struct CloudSource{path:String,start_sec:f64,end_sec:f64,isolate_vocals:bool
 #[tauri::command]
 pub async fn begin_cloud_operation(
     app: AppHandle, db: State<'_, LocalDb>, state: State<'_, PrivacyState>,
-    project_id: String, provider: String, purpose: String, source: Option<CloudSource>,
+    token: String, source: Option<CloudSource>,
 ) -> Result<OperationGrant, String> {
+    let preparation={let mut active=state.0.lock().await;claim_preparation(&mut active,&token)?};
+    let result=prepare_cloud_operation(app,&db.database,&state,&token,&preparation,source).await;
+    if result.is_err(){state.0.lock().await.cancel_cloud(&token);}
+    result
+}
+async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&PrivacyState,token:&str,preparation:&Preparation,source:Option<CloudSource>)->Result<OperationGrant,String>{
+    preparation.check()?;
+    let project_id=preparation.project_id.clone();
+    let provider=preparation.provider.clone();
+    let purpose=preparation.purpose.clone();
+    let permission=preparation.permission.clone();
     let (audio_url, key_url) = endpoints(&provider)?;
     let (destination, payload) = match purpose.as_str() {
         "transcription" => (audio_url, "Selected project audio, model choice, API key and request metadata"),
         "credential-test" => (key_url, "API key and request metadata (no project media)"),
         _ => return Err("Unknown cloud operation".into()),
     };
-    let permission = get_permission(&db.database, &project_id, &provider).await?;
-    if !permission.enabled { return Err("Cloud provider is disabled for this project. Enable it in Project privacy.".into()); }
+    if get_permission(db,&project_id,&provider).await?!=permission{return Err("Cloud permission changed. Start again.".into());}
     let source_key=(project_id.clone(),provider.clone());
-    let credential_revision={
+    let credential_revision=preparation.credential_revision;
+    {
         let active=state.0.lock().await;
+        if *active.credential_revisions.get(&provider).unwrap_or(&0)!=credential_revision{return Err("Credential changed during preparation. Start again.".into());}
         let _=available_key(&active,&provider)?;
-        *active.credential_revisions.get(&provider).unwrap_or(&0)
-    };
+    }
     let (audio,identity)=match purpose.as_str(){
         "transcription"=>{
             let source=source.ok_or("Select an original source for native preparation")?;
             let source_app=app.clone();let source_project=project_id.clone();let path=source.path.clone();
+            let cancelled=preparation.cancelled.clone();
             let media=tauri::async_runtime::spawn_blocking(move||{
                 let path=super::media_source::scoped_source(&source_app,&source_project,&path)?;
-                super::media_source::snapshot(path)
+                super::media_source::snapshot_cancellable(path,Some(&cancelled))
             }).await.map_err(|e|e.to_string())??;
+            preparation.check()?;
             let identity=media.identity.clone();
             let approved=state.0.lock().await.cloud_sources.get(&source_key)==Some(&identity);
             if !approved{
@@ -198,18 +261,26 @@ pub async fn begin_cloud_operation(
                 let accepted=tauri::async_runtime::spawn_blocking(move||dialog.dialog().message(message).title("Approve cloud source").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Source confirmation failed")?;
                 if !accepted{return Err("Cloud source approval cancelled".into());}
             }
-            if get_permission(&db.database,&project_id,&provider).await?!=permission{return Err("Cloud permission changed. Start again.".into());}
+            preparation.check()?;
+            if get_permission(db,&project_id,&provider).await?!=permission{return Err("Cloud permission changed. Start again.".into());}
             let prep_app=app.clone();
+            let cancelled=preparation.cancelled.clone();
             let audio=tauri::async_runtime::spawn_blocking(move||{
+                super::media_source::check_cancelled(Some(&cancelled))?;
+                // An anonymous copy is not a lock on the original path. Check
+                // the selected path immediately after source consent.
+                #[cfg(not(windows))]
+                super::media_source::verify_current_identity(&media.identity,Some(&cancelled))?;
                 let dir=tempfile::tempdir().map_err(|e|e.to_string())?;
                 let wav=dir.path().join("native.wav");
                 let name=media.identity.path.file_name().and_then(|s|s.to_str());
-                crate::video::ffmpeg::transcription_audio::extract(media.file,name,source.start_sec,source.end_sec,&wav)?;
+                crate::video::ffmpeg::transcription_audio::extract(media.file,name,source.start_sec,source.end_sec,&wav,Some(&cancelled))?;
                 let selected=if source.isolate_vocals{
                     let vocals=dir.path().join("vocals.wav");
-                    crate::transcription::vocals_isolate::isolate_vocals_to_wav(&prep_app,&wav,&vocals,None,None)?;
+                    crate::transcription::vocals_isolate::isolate_vocals_to_wav(&prep_app,&wav,&vocals,None,Some(&cancelled))?;
                     vocals
                 }else{wav};
+                super::media_source::check_cancelled(Some(&cancelled))?;
                 CloudAudio::open_native(&selected,Some(dir))
             }).await.map_err(|e|e.to_string())??;
             (Some(audio),Some(identity))
@@ -217,6 +288,7 @@ pub async fn begin_cloud_operation(
         "credential-test" if source.is_none()=>(None,None),
         _=>return Err("Invalid cloud audio selection".into()),
     };
+    preparation.check()?;
     let chunk_count = audio.as_ref().map(CloudAudio::chunk_count).unwrap_or(0);
     let audio_detail = audio.as_ref().map(|a|format!(" Duration: {:.1} seconds; {} WAV request(s).", f64::from(a.total)/f64::from(SAMPLE_RATE),chunk_count)).unwrap_or_default();
     let routing = if provider=="openrouter" {" OpenRouter may route requests to downstream model providers."} else {""};
@@ -230,15 +302,18 @@ pub async fn begin_cloud_operation(
         if !accepted { return Err("Cloud access cancelled".into()); }
     }
     let mut active = state.0.lock().await;
+    preparation.check()?;
+    if !active.preparations.contains_key(token){return Err("Cloud preparation cancelled".into());}
     if *active.credential_revisions.get(&provider).unwrap_or(&0)!=credential_revision{return Err("Credential changed during preparation. Start again.".into());}
-    let token = register_operation(&db.database, &mut active, project_id, provider, purpose, permission, audio).await?;
+    let token = register_operation(db, &mut active, project_id, provider, purpose, permission, audio, token.to_owned()).await?;
+    active.preparations.remove(&token);
     if let Some(identity)=identity{active.cloud_sources.insert(source_key,identity);}
     Ok(OperationGrant {token,chunk_count})
 }
 
 async fn register_operation(
     db: &DatabaseConnection, active: &mut ActivePermissions,
-    project_id: String, provider: String, purpose: String, permission: ProjectPermission, audio: Option<CloudAudio>,
+    project_id: String, provider: String, purpose: String, permission: ProjectPermission, audio: Option<CloudAudio>, token:String,
 ) -> Result<String, String> {
     if !permission.enabled || get_permission(db, &project_id, &provider).await? != permission {
         return Err("Cloud permission changed. Start again.".into());
@@ -248,8 +323,7 @@ async fn register_operation(
     active.cloud.retain(|_, op| {
         if op.expires <= Instant::now() { op.cancel.cancel(); false } else { !op.cancel.is_cancelled() }
     });
-    if active.cloud.len() >= 128 { return Err("Too many cloud operations".into()); }
-    let token = uuid::Uuid::new_v4().to_string();
+    if active.cloud.len() >= 128 || active.cloud.contains_key(&token) { return Err("Too many cloud operations or duplicate token".into()); }
     active.cloud.insert(token.clone(), Operation {
         project_id, provider, purpose, permission, cancel: CancellationToken::new(),
         expires: Instant::now() + Duration::from_secs(7200), used: false,
@@ -260,7 +334,7 @@ async fn register_operation(
 
 #[tauri::command]
 pub async fn finish_cloud_operation(state: State<'_, PrivacyState>, token: String) -> Result<(), String> {
-    if let Some(op) = state.0.lock().await.cloud.remove(&token) { op.cancel.cancel(); }
+    state.0.lock().await.cancel_cloud(&token);
     Ok(())
 }
 
@@ -365,15 +439,29 @@ mod tests {
         active.keys.insert("groq".into(), "test-key".into());
         let permission = ProjectPermission { enabled: true, remind: true, revision: "r1".into() };
         RecordRepository::put(&db.database, super::super::NAMESPACE.into(), "p1:groq".into(), Some("p1".into()), serde_json::to_value(&permission).unwrap()).await.unwrap();
-        assert!(register_operation(&db.database, &mut active, "p2".into(), "groq".into(), "credential-test".into(), permission.clone(),None).await.is_err());
-        assert!(register_operation(&db.database, &mut active, "p1".into(), "openrouter".into(), "credential-test".into(), permission.clone(),None).await.is_err());
-        assert!(register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "transcription".into(), permission.clone(),None).await.is_err());
-        let token = register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "credential-test".into(), permission,None).await.unwrap();
+        assert!(register_operation(&db.database, &mut active, "p2".into(), "groq".into(), "credential-test".into(), permission.clone(),None,uuid::Uuid::new_v4().to_string()).await.is_err());
+        assert!(register_operation(&db.database, &mut active, "p1".into(), "openrouter".into(), "credential-test".into(), permission.clone(),None,uuid::Uuid::new_v4().to_string()).await.is_err());
+        assert!(register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "transcription".into(), permission.clone(),None,uuid::Uuid::new_v4().to_string()).await.is_err());
+        let token = register_operation(&db.database, &mut active, "p1".into(), "groq".into(), "credential-test".into(), permission,None,uuid::Uuid::new_v4().to_string()).await.unwrap();
+        let reserved=reserve_preparation(&db.database,&mut active,"p1".into(),"groq".into(),"transcription".into()).await.unwrap();
+        assert!(acquire(&db.database,&mut active,&reserved,"transcription").await.is_err(),"Reservation is not an upload permit");
+        let preparation=claim_preparation(&mut active,&reserved).unwrap();
+        assert!(claim_preparation(&mut active,&reserved).is_err());
+        active.cancel_cloud(&reserved);
+        assert!(preparation.check().is_err());
+        assert!(claim_preparation(&mut active,&reserved).is_err());
+        let before_begin=reserve_preparation(&db.database,&mut active,"p1".into(),"groq".into(),"transcription".into()).await.unwrap();
+        active.cancel_cloud(&before_begin);
+        assert!(claim_preparation(&mut active,&before_begin).is_err());
+        let revoke_token=reserve_preparation(&db.database,&mut active,"p1".into(),"groq".into(),"transcription".into()).await.unwrap();
+        let revoked=claim_preparation(&mut active,&revoke_token).unwrap();
         assert!(acquire(&db.database, &mut active, "forged", "credential-test").await.is_err());
         assert!(acquire(&db.database, &mut active, &token, "transcription").await.is_err());
         let (op, _) = acquire(&db.database, &mut active, &token, "credential-test").await.unwrap();
         assert!(acquire(&db.database, &mut active, &token, "credential-test").await.is_err());
         active.revoke("p1", "groq");
+        assert!(revoked.check().is_err());
+        assert!(claim_preparation(&mut active,&revoke_token).is_err());
         assert!(op.cancel.is_cancelled());
         assert!(acquire(&db.database, &mut active, &token, "credential-test").await.is_err());
         db.database.close().await.unwrap();

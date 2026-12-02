@@ -222,6 +222,15 @@ pub async fn publish_direct_export(app:AppHandle,db:State<'_,LocalDb>,state:Stat
             verify_native_selection(&expected,&chosen)
         }).await.map_err(|e|e.to_string())??;
         if !chosen||cancel.is_cancelled()||get_permission(&db.database,&export.project_id,&input.provider).await?!=grant{return Err("Publication cancelled, file differs, or permission changed".into());}
+        // The Windows held handle denies mutation/deletion. An anonymous
+        // non-Windows snapshot must be compared with the file actually selected.
+        #[cfg(not(windows))]
+        {
+            let expected=media.identity.clone();
+            tauri::async_runtime::spawn_blocking(move||super::media_source::verify_current_identity(&expected,None))
+                .await.map_err(|e|e.to_string())??;
+        }
+        if cancel.is_cancelled()||get_permission(&db.database,&export.project_id,&input.provider).await?!=grant{return Err("Publication cancelled or permission changed".into());}
         let raw=media.file;
         let job=uuid::Uuid::new_v4().to_string();
         let receipt=|status:&str,external_id:Option<String>,watch_url:Option<String>,error_message:Option<String>|ClipperExportPublishUpsertInput{
