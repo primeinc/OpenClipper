@@ -110,6 +110,9 @@ export default defineConfig(({ mode, command }) => {
           onlyExplicitManualChunks: true,
           manualChunks(id) {
             const path = id.replace(/\\/g, "/");
+            // Vite browser=false virtual modules have no package path. Do not
+            // let the empty Node-only stub land in an application chunk.
+            if (id.replace(/^\0/, "").startsWith("__vite-browser-external")) return "vendor-browser-stubs";
             const match = path.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
             const pkg = match?.[1];
             if (!pkg) return;
@@ -122,7 +125,7 @@ export default defineConfig(({ mode, command }) => {
               // mediabunny 1.50.8 exports dist/modules/src/index.js. Keep the
               // mutually dependent codec/sample utilities together, below
               // input/output/container code (not a split by arbitrary size).
-              if (/\/mediabunny\/dist\/modules\/(?:shared\/|src\/(?:codec-data|codec|sample|packet|misc|logging|metadata|subtitles|pcm|resample)\.js$)/.test(path)) {
+              if (/\/mediabunny\/dist\/modules\/(?:shared\/|src\/(?:codec-data|codec|sample|packet|misc|logging|metadata|subtitles|pcm|resample|encode|decode|custom-coder|target|writer)\.js$)/.test(path)) {
                 return "vendor-media-primitives";
               }
               return "vendor-media";
