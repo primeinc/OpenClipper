@@ -123,25 +123,32 @@ try {
   }, 90000);
   const invoke = (cmd, args = {}, timeout = 5000) => evaluate(targetUrl,
     `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`, timeout);
-  async function nativeDialog(cmd,args,title,choice="OK") {
-    const dialog = spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","scripts/confirm-privacy-dialog.ps1","-TargetPid",String(app.pid),"-Title",title,"-Choice",choice],{stdio:["ignore","pipe","pipe"],windowsHide:true});
-    let diagnostic="";
-    for(const stream of [dialog.stdout,dialog.stderr])stream.on("data",d=>{diagnostic+=d;});
-    const clicked=new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
+  async function nativeDialog(cmd,args,title,choice="OK",nextDialog=null) {
+    const children=[];
+    function clickNative(title,choice) {
+      const dialog = spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","scripts/confirm-privacy-dialog.ps1","-TargetPid",String(app.pid),"-Title",title,"-Choice",choice],{stdio:["ignore","pipe","pipe"],windowsHide:true});
+      children.push(dialog);
+      let diagnostic="";
+      for(const stream of [dialog.stdout,dialog.stderr])stream.on("data",d=>{diagnostic+=d;});
+      return new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
+    }
     try {
+      const clicks=async()=>{
+        console.log(await clickNative(title,choice));
+        if(nextDialog)console.log(await clickNative(nextDialog.title,nextDialog.choice));
+      };
       const [native,click]=await Promise.allSettled([
-        evaluate(targetUrl,`(async()=>{try{return {ok:true,value:await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})}}catch(error){return {ok:false,error:String(error)}}})()`,45000),
-        clicked,
+        evaluate(targetUrl,`(async()=>{try{return {ok:true,value:await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})}}catch(error){return {ok:false,error:String(error)}}})()`,60000),
+        clicks(),
       ]);
       assert.equal(native.status,"fulfilled",String(native.reason));
       const value=native.value;
-      if(click.status!=="fulfilled") throw new Error("Native consent harness could not click the dialog. IPC outcome: "+JSON.stringify(value)+"; "+String(click.reason));
-      console.log(click.value);
-      if(choice==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
+      if(click.status!=="fulfilled")throw new Error("Native consent harness could not click the dialog. IPC outcome: "+JSON.stringify(value)+"; "+String(click.reason));
+      if((nextDialog?.choice??choice)==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
       assert.equal(value.ok,false,"Native Cancel did not reject the command");
       assert.match(value.error,/cancelled|canceled|not enabled/i,"Native Cancel must return an actual cancellation error, not a CDP failure");
       return null;
-    } finally { if(dialog.exitCode===null)dialog.kill(); }
+    } finally {for(const dialog of children)if(dialog.exitCode===null)dialog.kill();}
   }
   const reject = async (cmd, args = {}, pattern = /disabled|not authorized|privacy/i) => {
     const result = await evaluate(targetUrl,

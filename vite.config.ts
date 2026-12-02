@@ -118,7 +118,15 @@ export default defineConfig(({ mode, command }) => {
               return path.includes("/components/") ? "vendor-chakra-components" : "vendor-chakra-system";
             }
             if (pkg.startsWith("@emotion/")) return "vendor-emotion";
-            if (pkg === "mediabunny") return "vendor-media";
+            if (pkg === "mediabunny") {
+              // mediabunny 1.50.8 exports dist/modules/src/index.js. Keep the
+              // mutually dependent codec/sample utilities together, below
+              // input/output/container code (not a split by arbitrary size).
+              if (/\/mediabunny\/dist\/modules\/(?:shared\/|src\/(?:codec-data|codec|sample|packet|misc|logging|metadata|subtitles|pcm|resample)\.js$)/.test(path)) {
+                return "vendor-media-primitives";
+              }
+              return "vendor-media";
+            }
             if (pkg.startsWith("@mediabunny/")) return "vendor-media-encoders";
             if (pkg === "framer-motion" || pkg.startsWith("motion-")) return "vendor-motion";
             if (pkg === "lucide-react") return "vendor-icons";
