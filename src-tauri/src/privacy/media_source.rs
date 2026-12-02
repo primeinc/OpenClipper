@@ -14,7 +14,8 @@ pub(super) fn scoped_source(app:&AppHandle,project:&str,source:&str)->Result<Pat
     let path=crate::infra::local_path::checked_local_file(path)?.canonicalize().map_err(|e|e.to_string())?;
     let private=app.path().app_local_data_dir().map_err(|e|e.to_string())?.canonicalize().map_err(|e|e.to_string())?;
     if path.starts_with(&private){
-        if !path.starts_with(private.join("projects").join(project).join("data")){return Err("Source belongs to another project or private application storage".into());}
+        let project_root=private.join("projects").join(project);
+        if !path.starts_with(project_root.join("data"))&&!path.starts_with(project_root.join("source")){return Err("Source belongs to another project or private application storage".into());}
         if path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("transcribe-audio")||n=="clip-trimmed.mp4"){return Err("Select the original source, not renderer-prepared audio or video".into());}
     }
     Ok(path)

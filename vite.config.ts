@@ -105,6 +105,27 @@ export default defineConfig(({ mode, command }) => {
       sourcemap: false,
       rollupOptions: {
         input: join(rootDir, "index.html"),
+        output: {
+          // Explicit package boundaries, rather than raising the 500 kB limit.
+          onlyExplicitManualChunks: true,
+          manualChunks(id) {
+            const path = id.replace(/\\/g, "/");
+            const match = path.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+            const pkg = match?.[1];
+            if (!pkg) return;
+            if (["react", "react-dom", "scheduler"].includes(pkg)) return "vendor-react";
+            if (pkg === "@chakra-ui/react") {
+              return path.includes("/components/") ? "vendor-chakra-components" : "vendor-chakra-system";
+            }
+            if (pkg.startsWith("@emotion/")) return "vendor-emotion";
+            if (pkg === "mediabunny") return "vendor-media";
+            if (pkg.startsWith("@mediabunny/")) return "vendor-media-encoders";
+            if (pkg === "framer-motion" || pkg.startsWith("motion-")) return "vendor-motion";
+            if (pkg === "lucide-react") return "vendor-icons";
+            if (pkg === "zod") return "vendor-schema";
+            if (pkg === "react-force-graph-2d" || pkg.startsWith("d3-") || pkg.includes("force-graph")) return "vendor-graph";
+          },
+        },
       },
     },
     worker: {
