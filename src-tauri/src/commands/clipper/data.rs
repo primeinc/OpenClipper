@@ -6,7 +6,8 @@ use crate::clipper::data::{
 };
 use std::fs;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
@@ -303,19 +304,37 @@ pub fn stat_clipper_export_file(
 }
 
 #[tauri::command]
-pub fn copy_clipper_export_file(
+pub async fn copy_clipper_export_file(
     app: AppHandle,
     project_id: String,
     file_name: String,
     destination_path: String,
 ) -> Result<(), String> {
     let source = clipper_export_file_path(&app, &project_id, &file_name)?;
-    if !source.exists() {
-        return Err(format!("Export file not found: {file_name}"));
-    }
-    fs::copy(&source, &destination_path)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let private_root = app.path().app_local_data_dir().map_err(|e|e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let source = crate::infra::local_path::checked_local_file(&source)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        { use std::os::windows::fs::OpenOptionsExt; options.share_mode(1); }
+        let mut input = options.open(&source).map_err(|e|e.to_string())?;
+        let path = std::path::Path::new(&destination_path);
+        let destination = crate::infra::local_path::checked_local_destination(path, &private_root)?;
+        let message = format!("Copy this local export?\n\nProject: {}\nSource: {}\nDestination: {}\n\nAn existing destination will be replaced. Files in synchronized folders may be uploaded by other applications.",
+            crate::privacy::dialog_field(&project_id,160),
+            crate::privacy::dialog_field(&source.to_string_lossy(),1024),
+            crate::privacy::dialog_field(&destination.to_string_lossy(),1024));
+        if !app.dialog().message(message).title("Confirm local export copy")
+            .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show() {
+            return Err("Export copy cancelled".into());
+        }
+        // Revalidate after the native prompt, before opening the destination.
+        let destination = crate::infra::local_path::checked_local_destination(&destination, &private_root)?;
+        let mut output = fs::OpenOptions::new().write(true).create(true).truncate(true)
+            .open(destination).map_err(|e|e.to_string())?;
+        std::io::copy(&mut input,&mut output).map(|_|()).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]

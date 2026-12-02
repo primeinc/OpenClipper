@@ -127,15 +127,20 @@ const dest = join(
 cleanupStagingArtifacts(destDir);
 
 const build = spawnSync(
-  "cargo",
-  ["build", "--bin", "open-clipper-mcp", ...releaseFlag],
+  process.platform === "win32" ? "cargo.exe" : "cargo",
+  ["build", "--locked", "--bin", "open-clipper-mcp", ...releaseFlag],
   {
     cwd: tauriDir,
     stdio: "inherit",
-    shell: true,
+    shell: false,
     env: process.env,
   },
 );
+
+if (build.error) {
+  console.error(build.error.message);
+  process.exit(1);
+}
 
 if (build.status !== 0) {
   process.exit(build.status ?? 1);
