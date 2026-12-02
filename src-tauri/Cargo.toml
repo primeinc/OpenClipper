@@ -18,7 +18,6 @@ path = "src/bin/open-clipper-mcp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-vcpkg = "0.2"
 serde_json = "1.0"
 sha2 = "0.10"
 

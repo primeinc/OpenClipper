@@ -2,7 +2,7 @@ name: Privacy native Windows build
 on:
   workflow_dispatch:
   push:
-    branches: [privacy/remove-vendor-surfaces]
+    branches: [privacy-first, 'privacy/**']
 concurrency:
   group: privacy-native-${{ github.ref }}
   cancel-in-progress: true

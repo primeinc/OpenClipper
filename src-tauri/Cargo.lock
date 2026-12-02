@@ -3968,7 +3968,6 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
- "vcpkg",
  "webview2-com",
  "windows",
  "windows-collections",
