@@ -23,6 +23,25 @@ jobs:
           set -euo pipefail
           rustc --version
           cargo --version
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+          config = json.loads(Path("tauri.conf.json").read_text())
+          manifest = tomllib.loads(Path("Cargo.toml").read_text())
+          app = config["app"]
+          expected = set()
+          if app.get("macOSPrivateApi", False):
+              expected.add("macos-private-api")
+          if app.get("security", {}).get("assetProtocol", {}).get("enable", False):
+              expected.add("protocol-asset")
+          if app.get("security", {}).get("pattern", {}).get("use") == "isolation":
+              expected.add("isolation")
+          managed = {"macos-private-api", "protocol-asset", "isolation"}
+          actual = managed.intersection(manifest["dependencies"]["tauri"].get("features", []))
+          if actual != expected:
+              raise SystemExit(f"Tauri CLI managed features differ: manifest={actual}, config={expected}")
+          print("PASS: Tauri config and Cargo managed features agree")
+          PY
           if cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > /dev/null; then
             echo "PASS: locked Windows dependency resolution"
           else
@@ -84,6 +103,12 @@ jobs:
               }
             }
           }
+      - name: Verify locked resolution on the actual Windows host
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          cargo metadata --locked --format-version 1 > $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install locked JavaScript dependencies
         run: npm ci --strict-allow-scripts
       - name: Stage the documented vocals-isolation runtime
@@ -176,6 +201,11 @@ jobs:
           cache-workspace-crates: false
       - name: Build unsigned desktop app using upstream command
         run: npm run tauri:build:fast -- -- --locked
+      - name: Confirm the Tauri build did not rewrite the manifest or lockfile
+        shell: pwsh
+        run: |
+          git diff --exit-code -- src-tauri/Cargo.toml src-tauri/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Collect the executable and required runtime resources
         shell: pwsh
         run: |
