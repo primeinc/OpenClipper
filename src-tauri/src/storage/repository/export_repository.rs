@@ -216,7 +216,7 @@ impl ExportRepository {
     }
 
     pub async fn get_by_id(
-        database: &DatabaseConnection,
+        database: &impl ConnectionTrait,
         export_id: &str,
     ) -> DbResult<Option<ClipperExportRecord>> {
         let row = Entity::find_by_id(export_id).one(database).await?;
@@ -236,7 +236,7 @@ impl ExportRepository {
     }
 
     pub async fn patch_social_metadata(
-        database: &DatabaseConnection,
+        database: &impl ConnectionTrait,
         export_id: &str,
         patch: ClipperExportSocialPatch,
         mode: SocialPatchMode,

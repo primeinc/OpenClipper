@@ -1,4 +1,4 @@
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 
 use crate::storage::repository::project_repository::ProjectRepository;
@@ -155,7 +155,7 @@ fn format_ts(seconds: f64) -> String {
 }
 
 async fn load_words_async(
-    database: &DatabaseConnection,
+    database: &impl ConnectionTrait,
     project_id: &str,
 ) -> Result<Vec<WordCue>, String> {
     let value = RecordRepository::get(database, RANGE_WORDS_NS.to_string(), project_id.to_string())
@@ -168,7 +168,7 @@ async fn load_words_async(
 }
 
 async fn load_ai_clips_async(
-    database: &DatabaseConnection,
+    database: &impl ConnectionTrait,
     project_id: &str,
 ) -> Result<Vec<ClipPayload>, String> {
     let value = RecordRepository::get(
@@ -265,8 +265,13 @@ pub async fn list_projects_response(
         .await
         .map_err(|e| e.to_string())?;
     let mut allowed = Vec::new();
+    let mut revisions = Vec::new();
     for summary in summaries {
-        if crate::privacy::get_permission(database, &summary.id, "mcp").await?.enabled { allowed.push(summary); }
+        let permission = crate::privacy::get_permission(database, &summary.id, "mcp").await?;
+        if permission.enabled {
+            revisions.push((summary.id.clone(), permission));
+            allowed.push(summary);
+        }
     }
     let summaries = allowed;
     let total = summaries.len();
@@ -286,6 +291,9 @@ pub async fn list_projects_response(
         });
     }
 
+    for (project_id, permission) in &revisions {
+        crate::privacy::check_mcp_revision(database, project_id, permission).await?;
+    }
     Ok(McpListProjectsResponse {
         items,
         total,
@@ -347,7 +355,7 @@ pub async fn get_ai_clips_response(
 }
 
 pub async fn patch_ai_clips_response(
-    database: &DatabaseConnection,
+    database: &impl ConnectionTrait,
     params: PatchAiClipsParams,
 ) -> Result<McpAiClipsResponse, String> {
     let words = load_words_async(database, &params.project_id).await?;
