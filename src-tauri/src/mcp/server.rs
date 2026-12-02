@@ -205,7 +205,7 @@ impl OpenClipperMcpServer {
             .await
             .map_err(|e| e.to_string())?;
         let existing = mcp_export_or_not_found(existing, &params.export_id)?;
-        let permission = crate::privacy::require_mcp(&tx, &existing.project_id).await?;
+        crate::privacy::require_mcp(&tx, &existing.project_id).await?;
 
         let patch = ClipperExportSocialPatch {
             social_title: params.title,
@@ -225,8 +225,9 @@ impl OpenClipperMcpServer {
         .map_err(|e| e.to_string())?;
 
         let serialized = serde_json::to_string_pretty(&patch_result(&updated)).map_err(|e| e.to_string())?;
+        // The immediate transaction orders this write before or after revocation.
+        // A durable authorized commit must not subsequently be reported as a failure.
         tx.commit().await.map_err(|e| e.to_string())?;
-        crate::privacy::check_mcp_revision(self.database.as_ref(), &existing.project_id, &permission).await?;
         Ok(serialized)
     }
 
@@ -277,11 +278,12 @@ impl OpenClipperMcpServer {
     ) -> Result<String, String> {
         let project_id = params.project_id.clone();
         let tx = crate::privacy::begin_mcp_write(self.database.as_ref()).await?;
-        let permission = crate::privacy::require_mcp(&tx, &project_id).await?;
+        crate::privacy::require_mcp(&tx, &project_id).await?;
         let response = patch_ai_clips_response(&tx, params).await?;
         let serialized = pretty_json(&response)?;
+        // Never return a permission error after a successful commit: append callers
+        // would otherwise retry an already durable mutation.
         tx.commit().await.map_err(|e| e.to_string())?;
-        crate::privacy::check_mcp_revision(self.database.as_ref(), &project_id, &permission).await?;
         Ok(serialized)
     }
 }

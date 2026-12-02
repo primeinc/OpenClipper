@@ -134,7 +134,9 @@ export default defineConfig(({ mode, command }) => {
             if (pkg === "framer-motion" || pkg.startsWith("motion-")) return "vendor-motion";
             if (pkg === "lucide-react") return "vendor-icons";
             if (pkg === "zod") return "vendor-schema";
-            if (pkg === "react-force-graph-2d" || pkg.startsWith("d3-") || pkg.includes("force-graph")) return "vendor-graph";
+            // Leave the force-graph dependency graph to Rollup. Splitting only
+            // force-graph/d3 packages pulled their mutually dependent helpers
+            // into a different chunk and created a static import cycle.
           },
         },
       },

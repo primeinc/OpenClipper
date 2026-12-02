@@ -9,7 +9,37 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  cargo-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify locked native dependency resolution before expensive builds
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          if cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > /dev/null; then
+            echo "PASS: locked Windows dependency resolution"
+          else
+            echo "::error::Locked dependency resolution failed; capturing Cargo's proposed lockfile change"
+            cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc > /dev/null
+            git diff -- Cargo.lock
+            exit 1
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: failure()
+        with:
+          name: cargo-lock-diagnostic
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
   build:
+    needs: cargo-lock
     runs-on: windows-2022
     timeout-minutes: 60
     env:
