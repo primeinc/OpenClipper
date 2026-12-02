@@ -9,6 +9,7 @@ export const CLOUD_DESTINATIONS: Record<CloudTranscriptionProvider, string> = {
 };
 type Purpose = "transcription" | "credential-test";
 export type ProjectPermission = { enabled: boolean; remind: boolean; revision: string };
+export type CloudSource = { path: string; startSec: number; endSec: number; isolateVocals: boolean };
 export type CloudOperationPermit = Readonly<{
   projectId: string;
   provider: CloudTranscriptionProvider;
@@ -69,12 +70,12 @@ export function clearProjectCloudPermissions(projectId: string): void {
   localStorage.removeItem(projectKey(projectId) + "engine");
 }
 export async function authorizeCloudOperation(
-  projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal, audioFileName?: string,
+  projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal, source?: CloudSource,
 ): Promise<CloudOperationPermit> {
   signal?.throwIfAborted();
   // The native side loads the grant, displays the reminder, rechecks it and
   // creates the permit. Renderer storage and saved credentials grant nothing.
-  const { token, chunkCount } = await invoke<{token:string; chunkCount:number}>("begin_cloud_operation", { projectId, provider, purpose, audioFileName });
+  const { token, chunkCount } = await invoke<{token:string; chunkCount:number}>("begin_cloud_operation", { projectId, provider, purpose, source });
   if (signal?.aborted) {
     await invoke("finish_cloud_operation", { token });
     signal.throwIfAborted();

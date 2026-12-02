@@ -1,5 +1,6 @@
 //! Native consent authority for project-scoped external access.
 pub mod cloud;
+mod media_source;
 mod credentials;
 pub mod external_links;
 pub mod publish;
@@ -183,6 +184,7 @@ pub struct PrivacyState(tokio::sync::Mutex<ActivePermissions>);
 struct ActivePermissions {
     youtube: HashMap<String, Vec<Weak<AtomicBool>>>,
     cloud: HashMap<String, cloud::Operation>,
+    cloud_sources: HashMap<(String,String),media_source::Identity>,
     keys: HashMap<String, String>,
     credential_revisions: HashMap<String, u64>,
     blocked_credentials: HashSet<String>,
@@ -198,6 +200,7 @@ impl ActivePermissions {
                 }
             }
         }
+        self.cloud_sources.remove(&(project_id.to_owned(),provider.to_owned()));
         for job in self.publishes.values() { if job.project_id == project_id && job.provider == provider { job.cancel.cancel(); } }
         self.cloud.retain(|_, op| {
             let remove = op.project_id == project_id && op.provider == provider;
@@ -206,6 +209,7 @@ impl ActivePermissions {
         });
     }
     fn revoke_provider(&mut self, provider: &str) {
+        self.cloud_sources.retain(|(_,p),_|p!=provider);
         for job in self.publishes.values() { if job.provider == provider { job.cancel.cancel(); } }
         self.cloud.retain(|_, op| {
             if op.provider == provider { op.cancel.cancel(); false } else { true }

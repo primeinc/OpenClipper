@@ -12,7 +12,7 @@ import { transcriptionApiKeysService } from "./transcription-api-keys.service";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const native = vi.mocked(invoke);
 const fakeFetch = vi.fn();
-const audioFileName = "transcribe-audio-123e4567-e89b-12d3-a456-426614174000.wav";
+const source = { path: "C:/local/source.mp4", startSec: 0, endSec: 1, isolateVocals: false };
 beforeEach(() => {
   const data = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -40,7 +40,7 @@ describe("native cloud IPC contract", () => {
     localStorage.setItem("openclipper:privacy:v1:p1:engine", "groq");
     expect(await getCloudPermission("p1", "groq")).toMatchObject({ enabled: false, remind: true });
     expect(await getProjectTranscriptionEngine("p1", "groq")).toBe("parakeet");
-    await expect(authorizeCloudOperation("p1", "groq", "transcription", undefined, audioFileName)).rejects.toThrow("disabled");
+    await expect(authorizeCloudOperation("p1", "groq", "transcription", undefined, source)).rejects.toThrow("disabled");
     expect(fakeFetch).not.toHaveBeenCalled();
   });
   it("requires a separate native grant before selecting a provider", async () => {
@@ -52,10 +52,10 @@ describe("native cloud IPC contract", () => {
   });
   it("requests native-owned chunks without passing renderer audio bytes", async () => {
     native.mockResolvedValueOnce({token:"native-token",chunkCount:1});
-    const permit = await authorizeCloudOperation("p1", "groq", "transcription", undefined, audioFileName);
+    const permit = await authorizeCloudOperation("p1", "groq", "transcription", undefined, source);
     const out = await transcribeCloudAudioChunks(permit, "groq", "media");
     expect(out.words?.[0]?.text).toBe("test");
-    expect(native).toHaveBeenCalledWith("begin_cloud_operation", {projectId:"p1",provider:"groq",purpose:"transcription",audioFileName});
+    expect(native).toHaveBeenCalledWith("begin_cloud_operation", {projectId:"p1",provider:"groq",purpose:"transcription",source});
     expect(native).toHaveBeenCalledWith("cloud_transcribe_chunk", {token:"native-token",model:"whisper-large-v3-turbo",chunkIndex:0});
     expect(fakeFetch).not.toHaveBeenCalled();
     finishCloudOperation(permit);
@@ -65,7 +65,7 @@ describe("native cloud IPC contract", () => {
     const forged = { projectId: "p1", provider: "groq", purpose: "transcription", token: "fake", chunkCount:1, signal: new AbortController().signal } as CloudOperationPermit;
     expect(() => assertCloudOperation(forged, "groq", "transcription")).toThrow();
     native.mockResolvedValueOnce({token:"native-token",chunkCount:1});
-    const permit = await authorizeCloudOperation("p1", "groq", "transcription", undefined, audioFileName);
+    const permit = await authorizeCloudOperation("p1", "groq", "transcription", undefined, source);
     expect(() => assertCloudOperation(permit, "openrouter", "transcription")).toThrow();
     expect(() => assertCloudOperation(permit, "groq", "credential-test")).toThrow();
     finishCloudOperation(permit);
@@ -74,7 +74,7 @@ describe("native cloud IPC contract", () => {
   it("cancels the native permit on abort", async () => {
     native.mockResolvedValueOnce({token:"native-token",chunkCount:1});
     const controller = new AbortController();
-    const permit = await authorizeCloudOperation("p1", "groq", "transcription", controller.signal, audioFileName);
+    const permit = await authorizeCloudOperation("p1", "groq", "transcription", controller.signal, source);
     controller.abort();
     expect(permit.signal.aborted).toBe(true);
     expect(native).toHaveBeenCalledWith("finish_cloud_operation", { token: "native-token" });

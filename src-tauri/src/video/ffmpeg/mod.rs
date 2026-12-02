@@ -3,6 +3,7 @@ pub mod border;
 pub mod compatible_media;
 pub mod frames;
 pub mod histogram;
+pub(crate) mod transcription_audio;
 pub mod resize;
 pub mod static_band;
 pub mod studio_clip;
@@ -17,6 +18,9 @@ pub(crate) fn local_input<P: AsRef<std::path::Path> + ?Sized>(
 ) -> Result<ffmpeg_next::format::context::Input, ffmpeg_next::Error> {
     let path=crate::infra::local_path::checked_local_file(path.as_ref()).map_err(|_|ffmpeg_next::Error::InvalidData)?;
     let file=std::fs::File::open(&path).map_err(|_|ffmpeg_next::Error::InvalidData)?;
+    local_input_file(file, path.file_name().and_then(|s|s.to_str()))
+}
+pub(crate) fn local_input_file(file: std::fs::File, name: Option<&str>) -> Result<ffmpeg_next::format::context::Input,ffmpeg_next::Error> {
     let stream=ffmpeg_next::format::context::StreamIo::from_read_seek(file)?;
     let mut options=ffmpeg_next::Dictionary::new();
     options.set("protocol_whitelist","__no_external_protocol__");
@@ -26,7 +30,6 @@ pub(crate) fn local_input<P: AsRef<std::path::Path> + ?Sized>(
         "wav,mp3,aac,flac,ac3,eac3,dts,aiff,au,caf,amr,ape,tta,wv,mpc,mpc8,dsf,dff"
     ));
     options.set("enable_drefs","0");
-    let name=path.file_name().and_then(|s|s.to_str());
     ffmpeg_next::format::input_from_stream(stream,name,Some(options))
 }
 

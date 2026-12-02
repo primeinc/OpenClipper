@@ -53,6 +53,7 @@ bzip2 = "0.5"
 uuid = { version = "1", features = ["v4", "v5"] }
 http-range-header = "0.4"
 hound = "3.5"
+tempfile = "3"
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml"] }
 ndarray = "0.16"
 realfft = "3.4"
@@ -89,7 +90,6 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target."cfg(windows)".dependencies]
 rquickjs = "=0.14.0"
-tempfile = "3"
 webview2-com = "0.38"
 windows-collections = "0.2"
 windows = { version = "0.61", features = [

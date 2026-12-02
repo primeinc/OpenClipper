@@ -274,24 +274,33 @@ try {
   wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);
   wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);
   wav.write("data",36);wav.writeUInt32LE(32000,40);
-  const ownName="transcribe-audio-"+randomUUID()+".wav", foreignName="transcribe-audio-"+randomUUID()+".wav";
+  const ownName="source-"+randomUUID()+".wav", foreignName="source-"+randomUUID()+".wav";
+  const paths=[];
   for (const [projectId,fileName] of [[id,ownName],[id2,foreignName]]) {
     await invoke("write_clipper_project_data_bytes",{projectId,fileName,contents:Array.from(wav)});
     const path=await invoke("get_clipper_project_data_file_path",{projectId,fileName});
     assert.deepEqual(await readFile(path),wav,"Native fixture bytes differ");
+    paths.push(path);
   }
   const audioOperation={...operation,purpose:"transcription"};
+  const source=(path)=>({path,startSec:0,endSec:1,isolateVocals:false});
   const beforeScope=attempts.length;
-  await reject("begin_cloud_operation",{...audioOperation,audioFileName:foreignName},/unavailable|not found|local media/i);
-  await reject("begin_cloud_operation",{...audioOperation,audioFileName:"../"+foreignName},/audio|path|invalid/i);
+  await reject("begin_cloud_operation",{...audioOperation,audioFileName:ownName},/original source/i);
+  await reject("begin_cloud_operation",{...audioOperation,source:source(paths[1])},/another project|private/i);
   assert.equal(attempts.length,beforeScope,"Invalid source attempted network access");
-  const scoped=await invoke("begin_cloud_operation",{...audioOperation,audioFileName:ownName});
+  await nativeDialog("begin_cloud_operation",{...audioOperation,source:source(paths[0])},"Approve cloud source","Cancel");
+  const scoped=await nativeDialog("begin_cloud_operation",{...audioOperation,source:source(paths[0])},"Approve cloud source");
   assert.equal(scoped.chunkCount,1);
   const beforeAudio=attempts.length;
   await reject("cloud_transcribe_chunk",{token:scoped.token,model:"whisper-large-v3-turbo",chunkIndex:0},/cloud request failed|HTTP/i);
   assert.ok(attempts.slice(beforeAudio).some(line=>line==="CONNECT api.groq.com:443 HTTP/1.1"),"Authorized native audio did not reach recording proxy");
   await reject("cloud_transcribe_chunk",{token:scoped.token,model:"whisper-large-v3-turbo",chunkIndex:0},/out of order|not authorized/i);
   await invoke("finish_cloud_operation",{token:scoped.token});
+  const unchanged=await invoke("begin_cloud_operation",{...audioOperation,source:source(paths[0])});
+  await invoke("finish_cloud_operation",{token:unchanged.token});
+  const altered=Buffer.from(wav);altered.writeInt16LE(123,44);
+  await invoke("write_clipper_project_data_bytes",{projectId:id,fileName:ownName,contents:Array.from(altered)});
+  await nativeDialog("begin_cloud_operation",{...audioOperation,source:source(paths[0])},"Approve cloud source","Cancel");
   await invoke("remove_clipper_project_data_dir",{projectId:id2});
   console.log("PASS native source ownership, traversal rejection, one-time audio chunk and authorized deny-proxy connection");
   const permit2=await invoke("begin_cloud_operation",operation);

@@ -114,42 +114,6 @@ function mapParakeetResultToTranscription(
   };
 }
 
-interface PrepareTranscriptionAudioResult {
-  audioPath: string;
-}
-
-async function prepareAudioForCloud(
-  audioPath: string,
-  options?: {
-    signal?: AbortSignal;
-    isolateVocals?: boolean;
-    onProgress?: (progress: LocalTranscriptionProgress) => void;
-  },
-): Promise<string> {
-  if (options?.signal?.aborted) {
-    throw new DOMException("Conversion aborted", "AbortError");
-  }
-  if (!options?.isolateVocals) {
-    return audioPath;
-  }
-  const prepared = await runTauriNativeJob<
-    LocalTranscriptionProgress,
-    PrepareTranscriptionAudioResult
-  >({
-    jobId: createTauriNativeJobId("prepare-audio"),
-    startCommand: "start_prepare_transcription_audio",
-    args: {
-      request: {
-        audioPath,
-        isolateVocals: true,
-      },
-    },
-    signal: options?.signal,
-    onProgress: (progress) => options?.onProgress?.(progress),
-  });
-  return prepared.audioPath;
-}
-
 export const transcriptionService = {
   transcribe: async (
     audioPath: string,
@@ -159,6 +123,7 @@ export const transcriptionService = {
       signal?: AbortSignal;
       clipStartSec?: number;
       clipEndSec?: number;
+      sourcePath?: string;
       engine?: LocalTranscriptionEngine;
       language?: string;
       isolateVocals?: boolean;
@@ -209,15 +174,12 @@ export const transcriptionService = {
         if (!(await getCloudPermission(projectId, engine)).enabled) {
           throw new Error("Cloud provider is disabled for this project.");
         }
-        const preparedAudioPath = await prepareAudioForCloud(audioPath, {
-          signal: options?.signal,
-          isolateVocals,
-          onProgress: options?.onProgress,
+        if (!options?.sourcePath || options.clipStartSec == null || options.clipEndSec == null) {
+          throw new Error("Select the original local source before using cloud transcription.");
+        }
+        const permit = await authorizeCloudOperation(projectId, engine, "transcription", options.signal, {
+          path: options.sourcePath, startSec: options.clipStartSec, endSec: options.clipEndSec, isolateVocals,
         });
-        options?.signal?.throwIfAborted();
-        const fileName = preparedAudioPath.split(/[\\/]/).pop();
-        if (!fileName) throw new Error("Prepared project audio is unavailable.");
-        const permit = await authorizeCloudOperation(projectId, engine, "transcription", options?.signal, fileName);
         try {
           const transcription = await transcribeCloudAudioChunks(
             permit,

@@ -1,3 +1,4 @@
+import { getNativeFilePath } from "../../platform/native-source.util";
 import { getProjectTranscriptionEngine } from "../../../../services/project-cloud-privacy.service";
 import {
   transcriptionService,
@@ -168,6 +169,7 @@ export async function runTranscribeStage(
     input.projectId,
     {
       signal: options.signal,
+      sourcePath: getNativeFilePath(session.sourceFile) ?? undefined,
       clipStartSec: snappedStart,
       clipEndSec: end,
       engine: transcriptionEngine,
