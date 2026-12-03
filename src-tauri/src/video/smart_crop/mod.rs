@@ -1,4 +1,3 @@
-#[cfg(windows)]
 pub mod decode;
 #[cfg(windows)]
 pub mod diagnostics;

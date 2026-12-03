@@ -1,14 +1,15 @@
 // v47: one size and a smooth in-corridor path per split stretch, panels
 // clamped to the active picture, held layouts dropped when they show nobody,
 // adaptive shot cuts and burned-in band removal. Older blobs are re-analysed.
-export const AUTOFLIP_ANALYZER_VERSION = "autoflip-v47-stable-split-panels";
+// v48: vision samples use the same decoded-picture presentation clock as export.
+export const AUTOFLIP_ANALYZER_VERSION = "autoflip-v48-presentation-clock";
 /**
  * Analyzer version for a session. ASD v46: offline speaker turns additionally
  * drive the conversation layout planner (fixed per-person panels, speaker on
  * top); footage outside detected conversations follows the regular path.
  */
 export function activeSpeakerAnalyzerVersion(enabled = false): string {
-  return enabled ? "autoflip-v46-light-asd-conversation-layout" : AUTOFLIP_ANALYZER_VERSION;
+  return enabled ? "autoflip-v48-presentation-clock-asd" : AUTOFLIP_ANALYZER_VERSION;
 }
 /**
  * Speaker-turn segmentation (offline Viterbi over Light-ASD probabilities).

@@ -238,7 +238,8 @@ export function buildClipperExportFileName(
   sourceStem: string,
   formatId: string,
   clipIndex: number,
-  exportedAt: Date = new Date(),
+  exportedAt: Date,
+  exportId: string,
 ): string {
   const clipNum = String(clipIndex + 1).padStart(2, "0");
   const stem =
@@ -248,5 +249,6 @@ export function buildClipperExportFileName(
       .replace("{clip}", clipNum) || `${sourceStem}-clip-${clipNum}-${formatId}`;
   const timestamp = formatExportTimestamp(exportedAt);
   const base = stem.endsWith(".mp4") ? stem.slice(0, -4) : stem;
-  return sanitizeExportFileName(`${base}-${timestamp}`);
+  // Different simultaneous exports must never share a positional-write target.
+  return sanitizeExportFileName(`${base}-${timestamp}-${exportId}`);
 }

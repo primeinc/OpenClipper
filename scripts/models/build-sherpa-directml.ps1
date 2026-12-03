@@ -3,6 +3,7 @@
 $ErrorActionPreference = "Stop"
 
 $Version = "1.13.4"
+$Revision = "142807252687d81b40d6315f23470a1512a00de3"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutputRoot = Join-Path $RepoRoot "third_party\sherpa-onnx-directml"
 $SourceDir = Join-Path $OutputRoot "sherpa-onnx"
@@ -10,33 +11,47 @@ $BuildDir = Join-Path $OutputRoot "build"
 $InstallDir = Join-Path $OutputRoot "install"
 $PatchFile = Join-Path $RepoRoot "scripts\models\patches\sherpa-onnx-directml-adapter.patch"
 
+$BuildPatchFile = Join-Path $RepoRoot "scripts\models\patches\sherpa-onnx-windows-build.patch"
+
+# Windows PowerShell 5.1 does not turn failed native processes into terminating errors.
+function Invoke-Native {
+    param([string]$Command, [string[]]$Arguments)
+    & $Command @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Command failed with exit code $LASTEXITCODE" }
+}
+
 function Ensure-SherpaSource {
     if (-not (Test-Path $SourceDir)) {
-        git clone --depth 1 --branch "v$Version" https://github.com/k2-fsa/sherpa-onnx.git $SourceDir
-        return
+        # The upstream tree contains unused Go example symlinks to absolute paths.
+        Invoke-Native git @("-c", "core.symlinks=false", "clone", "--depth", "1", "--branch", "v$Version", "https://github.com/k2-fsa/sherpa-onnx.git", "$SourceDir")
     }
     Push-Location $SourceDir
     try {
-        git fetch --depth 1 origin "refs/tags/v$Version"
-        # Undo only our local patch before switching tags. Other local edits
-        # still make checkout fail instead of being overwritten.
-        if (Select-String -Path "sherpa-onnx\csrc\session.cc" -Pattern "OPEN_CLIPPER_DIRECTML_DEVICE_ID" -Quiet) {
-            git apply --reverse $PatchFile
+        Invoke-Native git @("config", "core.symlinks", "false")
+        Invoke-Native git @("fetch", "--depth", "1", "origin", "refs/tags/v$Version")
+        if ((git rev-parse FETCH_HEAD).Trim() -ne $Revision) { throw "Unexpected sherpa-onnx tag revision" }
+        if (Select-String -Path "sherpa-onnx\csrc\session.cc" -SimpleMatch "OPEN_CLIPPER_DIRECTML_DEVICE_ID" -Quiet) {
+            Invoke-Native git @("apply", "--reverse", "$PatchFile")
         }
-        git checkout "v$Version"
+        if (Select-String -Path "CMakeLists.txt" -SimpleMatch "SHERPA_ONNX_DIRECTML_SDK_LINKS" -Quiet) {
+            Invoke-Native git @("apply", "--reverse", "$BuildPatchFile")
+        }
+        # Do not overwrite unrelated local edits.
+        Invoke-Native git @("diff", "--quiet", "HEAD", "--")
+        Invoke-Native git @("checkout", "--detach", "$Revision")
+        if ((git rev-parse HEAD).Trim() -ne $Revision) { throw "Unexpected sherpa-onnx source revision" }
     } finally {
         Pop-Location
     }
 }
 
 function Apply-OpenClipperDirectMlPatch {
-    if (-not (Test-Path $PatchFile)) {
-        throw "Missing DirectML adapter patch: $PatchFile"
-    }
     Push-Location $SourceDir
     try {
-        if (-not (Select-String -Path "sherpa-onnx\csrc\session.cc" -Pattern "OPEN_CLIPPER_DIRECTML_DEVICE_ID" -Quiet)) {
-            git apply $PatchFile
+        foreach ($Patch in @($PatchFile, $BuildPatchFile)) {
+            if (-not (Test-Path $Patch -PathType Leaf)) { throw "Missing DirectML patch: $Patch" }
+            Invoke-Native git @("apply", "--check", "$Patch")
+            Invoke-Native git @("apply", "$Patch")
         }
     } finally {
         Pop-Location
@@ -61,9 +76,10 @@ try {
         -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF `
         -DCMAKE_INSTALL_PREFIX="$InstallDir" `
         $SourceDir
+    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
 
-    cmake --build . --config Release
-    cmake --install . --config Release
+    Invoke-Native cmake @("--build", ".", "--config", "Release")
+    Invoke-Native cmake @("--install", ".", "--config", "Release")
 } finally {
     Pop-Location
 }

@@ -21,7 +21,21 @@ fn force_ort() -> bool {
         .is_ok_and(|value| value.eq_ignore_ascii_case("ort"))
 }
 
-/// OS WinML first (unchanged Windows 11 path), bundled ORT when WinML cannot
+/// OS WinML can terminate the process before returning a device error.
+/// A D3D12 capability probe is insufficient (Hyper-V reports success but
+/// DirectML registration fails). Check the actual bundled provider once.
+fn winml_hardware_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let available = OrtVisionModel::directml_available();
+        if !available {
+            log::info!("Vision: DirectML provider registration unavailable; using bundled ORT");
+        }
+        available
+    })
+}
+
+/// OS WinML on capable hardware, bundled ORT otherwise or when WinML cannot
 /// create a session for the model.
 pub enum NativeVisionModel {
     WinMl(WinMlModel),
@@ -41,6 +55,7 @@ impl NativeVisionModel {
         first_outputs: &mut Vec<Vec<f32>>,
     ) -> Result<Self, NativeVisionError> {
         let skip_winml = force_ort()
+            || !winml_hardware_available()
             || winml_unsupported()
                 .lock()
                 .is_ok_and(|unsupported| unsupported.contains(&kind));

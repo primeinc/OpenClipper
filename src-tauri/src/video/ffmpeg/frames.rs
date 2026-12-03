@@ -1,6 +1,8 @@
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::media::Type;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use super::presentation_clock::recover_nominal_composition;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) fn ensure_ffmpeg_init() -> Result<(), String> {
@@ -270,6 +272,16 @@ mod shot_boundary_tests {
     }
 
     #[test]
+    fn identical_frames_do_not_fire_with_adaptive_rule_enabled() {
+        let mut detector = AutoFlipShotBoundaryDetector::for_sample_rate(30.0).with_frame_size(8, 8);
+        let hist = solid_hist(2, 2);
+        let rgb = solid_rgb(8, 8, 40, 40, 40);
+        for index in 0..20 {
+            assert!(!detector.push(index as f64 / 30.0, hist, rgb.clone()));
+        }
+    }
+
+    #[test]
     fn identical_frames_do_not_fire() {
         let mut detector = AutoFlipShotBoundaryDetector::for_sample_rate(30.0);
         let hist = solid_hist(2, 2);
@@ -335,6 +347,151 @@ fn seconds_to_stream_ticks(seconds: f64, time_base: ffmpeg::Rational) -> i64 {
 mod studio_boundary_tests {
     use super::*;
 
+    /// Exercise the real native packet-copy function with deliberately reordered
+    /// H.264 frames. A reference packet can have PTS beyond the requested end
+    /// while subsequent packets still present inside it.
+    #[test]
+    #[ignore = "requires FFmpeg and libx264 on PATH"]
+    fn packet_copy_retains_reordered_frames_and_audio_at_range_end() {
+        use std::process::Command;
+
+        struct FixtureDir(std::path::PathBuf);
+        impl Drop for FixtureDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = FixtureDir(std::env::temp_dir().join(format!("clipper-trim-{nonce}")));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("source.mp4");
+        let fixture = Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                "-t", "2.4", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-bf", "3", "-b_strategy", "0", "-g", "36", "-sc_threshold", "0",
+                "-c:a", "aac",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(fixture.status.success(), "{}", String::from_utf8_lossy(&fixture.stderr));
+
+        // Compare decoded pixels, not packet counts: B-frames can depend on
+        // references presented beyond the range end.
+        let frame_hashes = |path: &Path, start: f64, end: f64| -> Vec<String> {
+            let decoded = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(path)
+                .args([
+                    "-map", "0:v:0", "-vf", &format!("trim=start={start:.6}:end={end:.6}"), "-an",
+                    "-fps_mode", "passthrough", "-f", "framemd5", "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+            String::from_utf8(decoded.stdout)
+                .unwrap()
+                .lines()
+                .filter(|line| !line.starts_with('#') && !line.is_empty())
+                .map(|line| line.rsplit(',').next().unwrap().trim().to_owned())
+                .collect()
+        };
+        let snapped = snap_to_keyframe_blocking(source.to_string_lossy().into_owned(), 1.31).unwrap();
+        assert!((snapped - 1.2).abs() < 1e-9, "fixture must contain a second keyframe: {snapped}");
+
+        for (index, (start, end, frame_count)) in [
+            (0.0, 0.495, 15),
+            (snapped, 1.695, 15),
+            (snapped, 1.7, 15),
+            (snapped, 2.4, 36),
+        ].into_iter().enumerate() {
+            let trimmed = dir.0.join(format!("trimmed-{index}.mp4"));
+            let expected = frame_hashes(&source, start, end);
+            assert_eq!(expected.len(), frame_count, "invalid fixture for {start}..{end}");
+            extract_clipper_segment_to_path_blocking(
+                source.to_string_lossy().into_owned(), start, end, &trimmed,
+            ).unwrap();
+            assert_eq!(
+                frame_hashes(&trimmed, 0.0, end - start), expected,
+                "selected video frames were lost or altered for {start}..{end}"
+            );
+
+            // MP4 edit lists may shorten the final packet's *reported* duration
+            // when the audio track starts after zero. Compare the selected AAC
+            // packets themselves, including their rebased presentation times,
+            // so missing audio is not confused with container bookkeeping.
+            let audio_packets = |path: &Path, window: Option<(f64, f64)>| {
+                let mut probe = ffmpeg::format::input(path).unwrap();
+                let mut packets = Vec::new();
+                for (stream, packet) in probe.packets() {
+                    if stream.parameters().medium() != Type::Audio {
+                        continue;
+                    }
+                    let tb = stream.time_base();
+                    let pts = packet.pts().or_else(|| packet.dts()).unwrap() as f64
+                        * tb.numerator() as f64 / tb.denominator() as f64;
+                    let rebased = if let Some((start, end)) = window {
+                        if pts < start || pts >= end {
+                            continue;
+                        }
+                        pts - start
+                    } else {
+                        pts
+                    };
+                    packets.push((rebased, packet.data().unwrap().to_vec()));
+                }
+                packets
+            };
+            let expected_audio = audio_packets(&source, Some((start, end)));
+            let actual_audio = audio_packets(&trimmed, None);
+            assert!(!expected_audio.is_empty());
+            assert_eq!(actual_audio.len(), expected_audio.len(), "audio packet loss for {start}..{end}");
+            for ((actual_pts, actual_payload), (expected_pts, expected_payload)) in
+                actual_audio.iter().zip(expected_audio.iter())
+            {
+                // The MP4 movie time scale quantizes edit-list delays to milliseconds.
+                assert!((actual_pts - expected_pts).abs() <= 0.001, "audio PTS changed for {start}..{end}: {actual_pts} vs {expected_pts}");
+                assert_eq!(actual_payload, expected_payload, "audio payload changed for {start}..{end}");
+            }
+        }
+    }
+
+    /// Produce a real native-trim result for the Windows renderer's end-to-end
+    /// regression. The fixture's six luminance bands carry the original frame ID.
+    #[test]
+    #[ignore = "requires FFmpeg, libx264 and CLIPPER_NATIVE_TRIM_FIXTURE_DIR"]
+    fn export_native_trim_handoff_fixture() {
+        use std::process::Command;
+        let dir = std::path::PathBuf::from(std::env::var_os("CLIPPER_NATIVE_TRIM_FIXTURE_DIR").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.mp4");
+        let fixture = Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "nullsrc=s=320x180:r=30,geq=lum='16+219*bitand(floor(N/pow(2,floor(X*6/W))),1)':cb=128:cr=128",
+                "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-bf", "3", "-b_strategy", "0", "-g", "36", "-sc_threshold", "0",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(fixture.status.success(), "{}", String::from_utf8_lossy(&fixture.stderr));
+        let bytes = extract_clipper_segment_blocking(
+            source.to_string_lossy().into_owned(), 0.0, 0.495,
+        ).unwrap();
+        std::fs::write(dir.join("native-trim.mp4"), bytes).unwrap();
+    }
+
+    #[test]
+    fn decoder_restarts_only_at_a_keyframe() {
+        assert!(!should_decode_video_packet(false, false));
+        assert!(should_decode_video_packet(true, false));
+        assert!(should_decode_video_packet(false, true));
+    }
+
     #[test]
     fn snapped_5994_fps_keyframes_keep_their_exact_pts() {
         let tb = ffmpeg::Rational(1, 90_000);
@@ -362,15 +519,17 @@ pub(crate) fn snap_to_keyframe_blocking(file_path: String, start_time: f64) -> R
     let tb = stream.time_base();
     let tb_sec = tb.numerator() as f64 / tb.denominator() as f64;
     let target_pts = seconds_to_stream_ticks(start_time, tb);
-    let target = (start_time * 1_000_000.0).round() as i64;
-    input
-        .seek(target, ..target)
-        .map_err(|e| format!("Seek error: {e}"))?;
+    let composition = recover_nominal_composition(&mut input, Path::new(&file_path), index, &AtomicBool::new(false))?;
+    if composition.is_none() {
+        let target = (start_time * 1_000_000.0).round() as i64;
+        input.seek(target, ..target).map_err(|e| format!("Seek error: {e}"))?;
+    }
     let mut best = 0.0;
-    for (packet_stream, packet) in input.packets() {
+    for (packet_stream, mut packet) in input.packets() {
         if packet_stream.index() != index || !packet.is_key() {
             continue;
         }
+        if let Some(composition) = &composition { composition.apply(&mut packet)?; }
         let pts = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
         if pts > target_pts {
             break;
@@ -392,6 +551,18 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
     ensure_ffmpeg_init()?;
     let mut input =
         ffmpeg::format::input(&file_path).map_err(|e| format!("Cannot open video: {e}"))?;
+    let video_indices: Vec<_> = input.streams()
+        .filter(|s| s.parameters().medium() == Type::Video
+            && !s.disposition().contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC))
+        .map(|s| s.index()).collect();
+    let mut compositions = std::collections::HashMap::new();
+    for index in video_indices {
+        if let Some(composition) = recover_nominal_composition(
+            &mut input, Path::new(&file_path), index, &AtomicBool::new(false),
+        )? {
+            compositions.insert(index, composition);
+        }
+    }
     let mut output =
         ffmpeg::format::output(output_path).map_err(|e| format!("Output error: {e}"))?;
     let mut stream_map = vec![None; input.streams().len()];
@@ -412,27 +583,56 @@ pub(crate) fn extract_clipper_segment_to_path_blocking(
     output
         .write_header_with(header_opts)
         .map_err(|e| format!("Header error: {e}"))?;
-    let target = (start_time * 1_000_000.0).round() as i64;
-    input
-        .seek(target, ..target)
-        .map_err(|e| format!("Seek error: {e}"))?;
+    // A damaged seek index describes packet order, not presentation order.
+    // The recovered table is already available, so scan compressed packets
+    // from the beginning and select the actual presentation keyframe.
+    if compositions.is_empty() {
+        let target = (start_time * 1_000_000.0).round() as i64;
+        input.seek(target, ..target).map_err(|e| format!("Seek error: {e}"))?;
+    }
     let mut video_mux_started = false;
+    let mut stream_finished = vec![false; stream_map.len()];
+    let mut remaining_streams = stream_map.iter().filter(|stream| stream.is_some()).count();
     for (input_stream, mut packet) in input.packets() {
-        let Some(output_index) = stream_map[input_stream.index()] else {
+        let input_index = input_stream.index();
+        let Some(output_index) = stream_map[input_index] else {
             continue;
         };
+        if stream_finished[input_index] {
+            continue;
+        }
         let medium = input_stream.parameters().medium();
         let is_video = medium == Type::Video;
         let is_audio = medium == Type::Audio;
         let input_tb = input_stream.time_base();
+        if let Some(composition) = compositions.get(&input_index) { composition.apply(&mut packet)?; }
         let timestamp = packet.pts().or_else(|| packet.dts()).unwrap_or(0);
         let start_ts = seconds_to_stream_ticks(start_time, input_tb);
         let end_ts = seconds_to_stream_ticks(end_time, input_tb);
         if timestamp < start_ts {
             continue;
         }
-        if timestamp > end_ts {
-            if is_video {
+        // Packets are delivered in decode order. A future reference frame may
+        // have PTS after the cut even though the B-frames that depend on it
+        // still present before the cut. Preserve those dependencies in the
+        // range file; the renderer applies the exact presentation-time window.
+        // Like FFmpeg stream copy, stop video at the decode-time boundary,
+        // not the first out-of-range PTS. If DTS is unavailable, only a later
+        // keyframe is a safe conservative boundary.
+        let reached_end = if is_video {
+            match packet.dts() {
+                Some(dts) => dts >= end_ts,
+                None => packet.is_key() && packet.pts().is_some_and(|pts| pts >= end_ts),
+            }
+        } else {
+            packet.pts().or_else(|| packet.dts()).is_some_and(|ts| ts >= end_ts)
+        };
+        if reached_end {
+            stream_finished[input_index] = true;
+            remaining_streams -= 1;
+            // Do not truncate audio (or another mapped stream) just because
+            // the first video stream has reached its decode boundary.
+            if remaining_streams == 0 {
                 break;
             }
             continue;

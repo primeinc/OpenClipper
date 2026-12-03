@@ -12,6 +12,9 @@ import {
   VideoSampleSource,
 } from "mediabunny";
 import { createMediabunnyInput } from "../../lib/media/mediabunny-file-source.util";
+import { nativeExportFrames } from "../../lib/media/native-export-frames.util";
+import { getNativeFilePath } from "../../platform/native-source.util";
+import { isTauri } from "../../../../shared/utils/platform.util";
 import {
   createAudioSource,
   FrameCanvasCache,
@@ -34,7 +37,7 @@ import {
 } from "./frame-draw.util";
 import { resolveClipperFrameGeometry } from "./frame-geometry.util";
 import type { ClipperFrameContext } from "../types/render.types";
-import { rebaseVideoSampleForWindow } from "./windowed-video.util";
+import { rebaseVideoSampleForWindow, videoSamplesWithPresentationDuration } from "./windowed-video.util";
 import { applySeamFades, trimAudioSampleToWindow } from "../audio/windowed-samples.util";
 import { ensureCaptionFontsReady } from "../../lib/captions/caption-presets.util";
 import { ensureBrandingLogo } from "./branding-logo-cache.util";
@@ -65,8 +68,15 @@ function cropScaleVideoFrame(
   timestamp: number,
   duration: number | undefined,
 ): VideoFrame | null {
-  const codedW = frame.codedWidth || frame.displayWidth;
-  const codedH = frame.codedHeight || frame.displayHeight;
+  // Camera geometry uses display pixels, whereas visibleRect uses coded
+  // coordinates. A zero-origin visible rectangle can share display coordinates
+  // even when the coded allocation is padded (e.g. 1080 lines in 1088).
+  // Anamorphic and offset-visible frames use the existing canvas path.
+  const visible = frame.visibleRect;
+  if (!visible || visible.x !== 0 || visible.y !== 0 ||
+      frame.displayWidth !== visible.width || frame.displayHeight !== visible.height) return null;
+  const codedW = visible.width;
+  const codedH = visible.height;
   let x = Math.max(0, Math.floor(crop.sx));
   let y = Math.max(0, Math.floor(crop.sy));
   let width = evenInt(Math.max(2, Math.floor(crop.sw)));
@@ -74,9 +84,10 @@ function cropScaleVideoFrame(
   if (x + width > codedW) width = evenInt(Math.max(2, codedW - x));
   if (y + height > codedH) height = evenInt(Math.max(2, codedH - y));
   if (width < 2 || height < 2) return null;
-  // WebCodecs requires even offsets for many YUV formats.
-  x = evenInt(x);
-  y = evenInt(y);
+  // Offsets may be zero. evenInt() is a dimension helper with a minimum
+  // of two; applying it to an origin moves a full-frame crop out of bounds.
+  x = Math.floor(x / 2) * 2;
+  y = Math.floor(y / 2) * 2;
   if (x + width > codedW || y + height > codedH) return null;
   // displayWidth/Height only change pixel aspect ratio, not encoded sample size.
   // A moving crop must be physically scaled through the fixed-size canvas.
@@ -214,6 +225,11 @@ export async function renderClipperFormat(
     options.onDiagnostics?.({
       source: { codec: videoTrack.codec, width: videoTrack.codedWidth, height: videoTrack.codedHeight },
     });
+    const nativePath = isTauri() ? getNativeFilePath(trimmedFile) : null;
+    if (isTauri() && !nativePath) throw new Error("Desktop export requires a prepared native media file. Reopen the project and retry.");
+    const videoTracks = await input.getVideoTracks();
+    const videoOrdinal = videoTracks.indexOf(videoTrack);
+    if (videoOrdinal < 0) throw new Error("Selected video track is missing");
     const audioTrack = (await input.getAudioTracks())[0] ?? null;
     const transcodeAudio = audioTrack != null && (clipWindow != null || audioTrack.codec !== "aac");
     if (audioTrack && transcodeAudio) await assertExportAudioSupported(audioTrack.numberOfChannels);
@@ -234,10 +250,21 @@ export async function renderClipperFormat(
       : Math.max(0.001, totalDuration);
 
     const outputSize = resolveClipperOutputSize(formatDef, render.settings.formats.resolutionCap);
+    const { decodeAcceleration, encodeAcceleration } = render.settings.formats;
     const encoderConfig = await resolveClipperEncoderConfig(
       outputSize.width, outputSize.height,
       resolveEncodeBitrate(outputSize, render.settings.formats.quality), signal,
+      encodeAcceleration,
     );
+
+    const codecPreferences = {
+      decode: decodeAcceleration,
+      requestedEncode: encodeAcceleration,
+      selectedEncode: encoderConfig.hardwareAcceleration ?? "no-preference",
+    };
+    const videoDecoder = nativePath ? "native-ffmpeg" : "webcodecs";
+    options.onDiagnostics?.({ codecPreferences, videoDecoder });
+    clipperLog("render: video codec preferences", { ...codecPreferences, videoDecoder });
 
     const output = new Output({ format, target });
     const videoSource = new VideoSampleSource({
@@ -289,6 +316,7 @@ export async function renderClipperFormat(
             );
           }
         }
+        const framePath = base ? "direct" : "canvas";
         if (!base) {
           base = renderSizedEffectFrame(
             frame,
@@ -305,7 +333,7 @@ export async function renderClipperFormat(
             duration: outputDuration,
           });
           try {
-            options.onDiagnostics?.({ stage: "encode", sample: { width: outSample.codedWidth, height: outSample.codedHeight } });
+            options.onDiagnostics?.({ stage: "encode", sample: { width: outSample.codedWidth, height: outSample.codedHeight, path: framePath } });
             await encodeBackpressure.run(() => videoSource.add(outSample));
             encodedFrames++;
           } finally {
@@ -320,14 +348,17 @@ export async function renderClipperFormat(
     };
 
     const processVideo = async (): Promise<void> => {
-      const sink = new VideoSampleSink(videoTrack);
+      const sink = nativePath ? null : new VideoSampleSink(videoTrack, { hardwareAcceleration: decodeAcceleration });
+      const frames = (start: number, end: number) => nativePath
+        ? nativeExportFrames(nativePath, videoOrdinal, videoTracks.length, start, end, signal)
+        : start === 0 && end === totalDuration && !clipWindow ? sink!.samples() : sink!.samples(start, end);
 
       if (!clipWindow) {
-        for await (const sample of sink.samples()) {
+        for await (const { sample, duration } of videoSamplesWithPresentationDuration(frames(0, totalDuration), totalDuration)) {
           const t = sample.timestamp;
           try {
             throwIfAborted(signal);
-            await encodeSample(sample, t, t, sample.duration);
+            await encodeSample(sample, t, t, duration);
           } finally {
             sample.close();
           }
@@ -341,11 +372,11 @@ export async function renderClipperFormat(
       for (const segment of clipWindow.segments) {
         const { startSec: segStart, endSec: segEnd } = segment;
 
-        for await (const sample of sink.samples(segStart, segEnd)) {
+        for await (const { sample, duration } of videoSamplesWithPresentationDuration(frames(segStart, segEnd), segEnd)) {
           if (signal.aborted) { sample.close(); throwIfAborted(signal); }
 
           const t = sample.timestamp;
-          const sampleEnd = t + sample.duration;
+          const sampleEnd = t + duration;
           if (sampleEnd <= segStart) {
             sample.close();
             continue;
@@ -355,7 +386,7 @@ export async function renderClipperFormat(
             break;
           }
 
-          const rebased = rebaseVideoSampleForWindow(t, sample.duration, segStart, segEnd);
+          const rebased = rebaseVideoSampleForWindow(t, duration, segStart, segEnd);
           if (!rebased) {
             sample.close();
             continue;

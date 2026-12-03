@@ -1,0 +1,222 @@
+name: Export regression
+on:
+  push:
+    branches: [master, repair/export-temporal-order, repair/native-export-frame-source, repair/native-frame-validation, repair/native-ctts-regression, repair/native-track-identity, repair/native-real-world-decoder, repair/native-export-tracking-regression, repair/preview-presentation-clock]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+concurrency:
+  group: export-regression-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  export:
+    needs: native-trim
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked dependencies
+        id: deps
+        run: npm ci --strict-allow-scripts
+      - name: Audit locked JavaScript dependencies
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm audit --audit-level=low
+      - name: Unit tests
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm test
+      - name: Type check
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx tsc --noEmit
+      - name: Lint
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm run lint -- --max-warnings=0
+      - name: Ensure FFmpeg is available
+        id: ffmpeg
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          # Pinned release and SHA-256, independent of Chocolatey availability.
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64'
+          Invoke-WebRequest -Uri 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264') {
+            throw 'FFmpeg archive checksum mismatch'
+          }
+          Expand-Archive -Path $zip -DestinationPath $root
+          $exe = @(Get-ChildItem -Path $root -Recurse -Filter ffmpeg.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one pinned ffmpeg.exe' }
+          $bin = $exe[0].DirectoryName
+          if (-not (Test-Path (Join-Path $bin 'ffprobe.exe') -PathType Leaf)) { throw 'FFprobe missing' }
+          $bin >> $env:GITHUB_PATH
+          & $exe[0].FullName -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prove frame-order oracle rejects premature picture with valid PTS
+        if: ${{ !cancelled() && steps.ffmpeg.outcome == 'success' }}
+        run: node scripts/smoke-frame-order-oracle.mjs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        id: handoff
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.ffmpeg.outcome == 'success' }}
+        with:
+          name: native-trim-handoff
+          path: ${{ runner.temp }}/native-trim-handoff
+      - name: Retrieve pinned upstream AVC reorder regression
+        id: upstream
+        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'missing-reorder-metadata-v1.mp4'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vanilagy/mediabunny/f767b6f60156cf9395844a7774db2396ccc40348/test/public/missing-reorder-metadata-v1.mp4' -OutFile $path
+          if ((git hash-object $path) -ne '71c4d57885045a8d1c1aa17ffdc097b7e6277c8f') {
+            throw 'Upstream fixture blob hash mismatch'
+          }
+          "CLIPPER_UPSTREAM_REORDER_FIXTURE=$path" >> $env:GITHUB_ENV
+          $vp9 = Join-Path $env:RUNNER_TEMP 'vp9-hidden-frames.mkv'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Vanilagy/mediabunny/b4f11e6e5308ad50f338aeee91d81bd952e6e1e1/test/public/vp9-hidden-frames.mkv' -OutFile $vp9
+          if ((git hash-object $vp9) -ne 'b33c365315bc9b2cf77ae169627858ce5fb6c289') {
+            throw 'Upstream VP9 fixture blob hash mismatch'
+          }
+          "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> $env:GITHUB_ENV
+      - name: Real Windows Edge media regression
+        env:
+          CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
+        if: ${{ !cancelled() && steps.upstream.outcome == 'success' }}
+        run: node scripts/smoke-render.mjs
+      - name: Build isolated WebView2 test host
+        id: webview-host
+        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
+        shell: pwsh
+        run: dotnet build scripts/webview2-smoke/WebView2Smoke.csproj -warnaserror -c Release -o "$env:RUNNER_TEMP/webview2-smoke"
+      - name: Real Windows WebView2 media regression
+        if: ${{ !cancelled() && steps.webview-host.outcome == 'success' && steps.upstream.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CLIPPER_NATIVE_TRIM_FIXTURE: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
+        run: |
+          $env:CLIPPER_WEBVIEW2_SMOKE_HOST = "$env:RUNNER_TEMP/webview2-smoke/WebView2Smoke.exe"
+          node scripts/smoke-render.mjs
+
+  native-trim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg clang libclang-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
+      - name: Test the native packet-copy implementation
+        shell: bash
+        run: |
+          # Compile the actual app source file without the unrelated Windows ML/Tauri dependencies.
+          # Both FFmpeg Rust dependencies match the app Cargo.lock.
+          mkdir -p "$RUNNER_TEMP/clipper-native-trim/src"
+          cat > "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" <<EOF
+          [package]
+          name = "clipper-native-trim-test"
+          version = "0.0.0"
+          edition = "2021"
+          [lints.rust]
+          warnings = "deny"
+          [lib]
+          path = "src/lib.rs"
+          [dependencies]
+          ffmpeg-next = { git = "https://github.com/zmwangx/rust-ffmpeg.git", rev = "686fda20882c930b6092cf970c68e66cc94cdd8b", default-features = false, features = ["format"] }
+          ffmpeg-sys-next = { version = "=8.1.0", default-features = false }
+          EOF
+          cat > "$RUNNER_TEMP/clipper-native-trim/src/lib.rs" <<EOF
+          #[allow(dead_code)]
+          #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/frames.rs"]
+          mod frames;
+          #[allow(dead_code)]
+          #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/presentation_clock.rs"]
+          mod presentation_clock;
+          EOF
+          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib
+          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib packet_copy_retains_reordered_frames_and_audio_at_range_end -- --ignored --nocapture
+          CLIPPER_NATIVE_TRIM_FIXTURE_DIR="$RUNNER_TEMP/native-trim-handoff" cargo test --manifest-path "$RUNNER_TEMP/clipper-native-trim/Cargo.toml" --lib export_native_trim_handoff_fixture -- --ignored --nocapture
+      - name: Fetch upstream native decoder regression fixtures
+        shell: bash
+        run: |
+          avc="$RUNNER_TEMP/missing-reorder-metadata-v1.mp4"
+          vp9="$RUNNER_TEMP/vp9-hidden-frames.mkv"
+          curl -fsSL 'https://raw.githubusercontent.com/Vanilagy/mediabunny/f767b6f60156cf9395844a7774db2396ccc40348/test/public/missing-reorder-metadata-v1.mp4' -o "$avc"
+          curl -fsSL 'https://raw.githubusercontent.com/Vanilagy/mediabunny/b4f11e6e5308ad50f338aeee91d81bd952e6e1e1/test/public/vp9-hidden-frames.mkv' -o "$vp9"
+          test "$(git hash-object "$avc")" = 71c4d57885045a8d1c1aa17ffdc097b7e6277c8f
+          test "$(git hash-object "$vp9")" = b33c365315bc9b2cf77ae169627858ce5fb6c289
+          echo "CLIPPER_UPSTREAM_REORDER_FIXTURE=$avc" >> "$GITHUB_ENV"
+          echo "CLIPPER_UPSTREAM_VP9_FIXTURE=$vp9" >> "$GITHUB_ENV"
+          hw="$RUNNER_TEMP/h264-hardware-decode-regression.bin"
+          curl -fsSL 'https://raw.githubusercontent.com/lewisl9029/webcodecs-hw-decode-repro/f308fca939566adc66c7288316b23eda46e2a351/public/fixtures/019f6c88-surface-1.bin' -o "$hw"
+          test "$(git hash-object "$hw")" = a64a61defda891513f5fe5760fab76fc6d6aea6f
+          echo "CLIPPER_UPSTREAM_H264_HW_FIXTURE=$hw" >> "$GITHUB_ENV"
+      - name: Generate missing composition timing negative control
+        shell: bash
+        run: |
+          export CLIPPER_NATIVE_NO_CTTS_FIXTURE="$RUNNER_TEMP/native-no-ctts.mp4"
+          node --input-type=module <<'JS'
+          import { makeIdentityVideo, removeCompositionTiming, readFrameTimeline } from './scripts/frame-order-fixture.mjs';
+          import assert from 'node:assert/strict';
+          const path = process.env.CLIPPER_NATIVE_NO_CTTS_FIXTURE;
+          const ids = Array.from({ length: 180 }, (_, i) => i);
+          makeIdentityVideo(path + '.original.mp4', ids, { width: 320, height: 180, bFrames: 3 });
+          removeCompositionTiming(path + '.original.mp4', path);
+          assert.deepEqual(readFrameTimeline(path, 8).ids, ids);
+          JS
+          echo "CLIPPER_NATIVE_NO_CTTS_FIXTURE=$CLIPPER_NATIVE_NO_CTTS_FIXTURE" >> "$GITHUB_ENV"
+      - name: Test production native export frame source
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/clipper-native-frames/src"
+          cat > "$RUNNER_TEMP/clipper-native-frames/Cargo.toml" <<EOF
+          [package]
+          name = "clipper-native-frames-test"
+          version = "0.0.0"
+          edition = "2021"
+          [lints.rust]
+          warnings = "deny"
+          [dependencies]
+          ffmpeg-next = { git = "https://github.com/zmwangx/rust-ffmpeg.git", rev = "686fda20882c930b6092cf970c68e66cc94cdd8b", default-features = false, features = ["format", "software-scaling"] }
+          ffmpeg-sys-next = { version = "=8.1.0", default-features = false }
+          image = { version = "=0.25.10", default-features = false }
+          serde = { version = "=1.0.228", features = ["derive"] }
+          EOF
+          cat > "$RUNNER_TEMP/clipper-native-frames/src/lib.rs" <<EOF
+          #[allow(dead_code)]
+          mod video {
+              pub mod smart_crop {
+                  pub mod vision_logic {
+                      #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/smart_crop/vision_logic/types.rs"]
+                      mod types;
+                      pub use types::Rotation;
+                  }
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/smart_crop/decode.rs"]
+                  pub mod decode;
+              }
+              pub mod ffmpeg {
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/frames.rs"]
+                  pub mod frames;
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/presentation_clock.rs"]
+                  pub mod presentation_clock;
+                  #[path = "$GITHUB_WORKSPACE/src-tauri/src/video/ffmpeg/export_frames.rs"]
+                  pub mod export_frames;
+              }
+          }
+          EOF
+          cargo test --manifest-path "$RUNNER_TEMP/clipper-native-frames/Cargo.toml" --lib native_export -- --ignored --nocapture
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-trim-handoff
+          path: ${{ runner.temp }}/native-trim-handoff/native-trim.mp4
+          if-no-files-found: error
+          retention-days: 7

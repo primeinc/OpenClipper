@@ -1,0 +1,63 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -183,12 +183,24 @@
+ endif()
+ 
+ if(SHERPA_ONNX_ENABLE_DIRECTML)
+-  message(WARNING "\
+-Compiling with DirectML enabled. Please make sure Windows 10 SDK
+-is installed on your system. Otherwise, you will get errors at runtime.
+-Please refer to
+-  https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html#requirements
+-to install Windows 10 SDK if you have not installed it.")
++  include(CheckCXXSourceCompiles)
++  include(CMakePushCheckState)
++  cmake_push_check_state(RESET)
++  set(CMAKE_REQUIRED_LIBRARIES d3d12 dxgi)
++  check_cxx_source_compiles([=[
++#include <windows.h>
++#include <d3d12.h>
++#include <dxgi1_4.h>
++int main() {
++  return FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr))
++      || FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), nullptr));
++}
++]=] SHERPA_ONNX_DIRECTML_SDK_LINKS)
++  cmake_pop_check_state()
++  if(NOT SHERPA_ONNX_DIRECTML_SDK_LINKS)
++    message(FATAL_ERROR "DirectML requires working Windows SDK D3D12 and DXGI headers and link libraries")
++  endif()
++  message(STATUS "DirectML D3D12/DXGI SDK compile and link probe passed")
+   if(NOT BUILD_SHARED_LIBS)
+     message(STATUS "Set BUILD_SHARED_LIBS to ON since SHERPA_ONNX_ENABLE_DIRECTML is ON")
+     set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+diff --git a/cmake/hclust-cpp.cmake b/cmake/hclust-cpp.cmake
+--- a/cmake/hclust-cpp.cmake
++++ b/cmake/hclust-cpp.cmake
+@@ -48,7 +48,24 @@
+     endif()
+   endif()
+ 
+-  message(STATUS "hclust_cpp is downloaded to ${hclust_cpp_SOURCE_DIR}")
++  # The archive above is hash-pinned. MSVC needs its own floating-point
++  # environment directive; the standard pragma is ignored with C4068.
++  # hclust-cpp 2026-02-25, fastcluster_dm.cpp (db76039198979ce8d03632ab6ef14fe6accb127c).
++  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
++    set(hclust_fenv_file "${hclust_cpp_SOURCE_DIR}/fastcluster_dm.cpp")
++    file(READ "${hclust_fenv_file}" hclust_fenv_source)
++    string(FIND "${hclust_fenv_source}" "#pragma fenv_access(on)" hclust_fenv_patched)
++    if(hclust_fenv_patched EQUAL -1)
++      string(FIND "${hclust_fenv_source}" "#pragma STDC FENV_ACCESS on" hclust_fenv_original)
++      if(hclust_fenv_original EQUAL -1)
++        message(FATAL_ERROR "Unexpected hclust-cpp floating-point pragma")
++      endif()
++      string(REPLACE "#pragma STDC FENV_ACCESS on" "#pragma fenv_access(on)" hclust_fenv_source "${hclust_fenv_source}")
++      file(WRITE "${hclust_fenv_file}" "${hclust_fenv_source}")
++    endif()
++  endif()
++
++  message(STATUS "hclust_cpp is downloaded to ${hclust_cpp_SOURCE_DIR}")
+   message(STATUS "hclust_cpp's binary dir is ${hclust_cpp_BINARY_DIR}")
+   include_directories(${hclust_cpp_SOURCE_DIR})
+ endfunction()

@@ -71,8 +71,7 @@
     ],
     "resources": {
       "resources/models/clipper-vision/*": "resources/models/clipper-vision/",
-      "resources/youtube-import/*": "resources/youtube-import/",
-      "resources/win-runtime/*.dll": ""
+      "resources/youtube-import/*": "resources/youtube-import/"
     },
     "icon": [
       "icons/32x32.png",

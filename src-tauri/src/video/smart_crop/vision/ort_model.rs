@@ -19,6 +19,21 @@ pub struct OrtVisionModel {
 }
 
 impl OrtVisionModel {
+    /// Probe the same provider registration used by build(), without loading
+    /// a model. ort@002f41a8e175eac7f6695ff361d2e51a50874c48
+    /// src/session/builder/impl_options.rs::with_execution_providers applies
+    /// registration immediately; src/ep/directml.rs::register returns its error.
+    pub(super) fn directml_available() -> bool {
+        if ensure_ort_loaded().is_err() {
+            return false;
+        }
+        Session::builder().ok().and_then(|builder| {
+            builder
+                .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])
+                .ok()
+        }).is_some()
+    }
+
     pub fn create(
         path: &Path,
         input_name: &str,

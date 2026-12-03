@@ -46,7 +46,7 @@ pub fn analyze(
         )?;
         diagnostics::append("setup", "workers initialized");
         diagnostics::append("decode", "opening FFmpeg decode session");
-        let mut session = DecodeSession::open(&file_path, start_time, end_time)?;
+        let mut session = DecodeSession::open(&file_path, start_time, end_time, &cancelled)?;
         let total_duration = session.total_duration();
         diagnostics::append(
             "decode",
