@@ -45,7 +45,7 @@ mod platform {
     pub(super) fn write(target:&str,value:&str)->Result<(),String>{
         if value.is_empty()||value.len()>2560{return Err("Windows vault credentials must be 1–2560 bytes".into());}
         let mut target=wide(target);
-        let mut user=wide("Open Clipper Privacy");
+        let mut user=wide("Open Clipper");
         let mut secret=value.as_bytes().to_vec();
         let credential=CREDENTIALW{
             Type:CRED_TYPE_GENERIC,TargetName:PWSTR(target.as_mut_ptr()),

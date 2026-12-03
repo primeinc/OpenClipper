@@ -67,7 +67,7 @@ fn signing_key_fingerprint(public_key: &str) -> Result<String, String> {
 #[tauri::command]
 pub fn get_app_version() -> String { env!("CARGO_PKG_VERSION").into() }
 #[tauri::command]
-pub fn get_app_name() -> String { "Open Clipper Privacy".into() }
+pub fn get_app_name() -> String { "Open Clipper".into() }
 #[tauri::command]
 pub async fn is_app_updater_enabled(state: State<'_, PrivateUpdater>) -> Result<bool,String> {
     Ok(state.0.lock().await.source.is_some())
