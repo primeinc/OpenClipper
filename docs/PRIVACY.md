@@ -83,3 +83,7 @@ The six original PR #2 review findings must have individual corrective evidence 
 ### Targeted Git newline policy
 
 `export_repository.rs` originally used CRLF; the follow-up changes only two connection parameter declarations. Preserve that file's original CRLF source encoding with a targeted `.gitattributes` `-text` rule instead of converting hundreds of unrelated lines. Pin `Cargo.toml` and `.gitattributes` to LF to prevent spurious Windows conversion warnings. This does not initiate repository-wide newline normalization.
+
+### Cancellable vocals preprocessing
+
+After the 2d656026 Codex review exposed a remaining P2, native optional vocals isolation now polls the same revocable cancellation flag during WAV sample reading, planar conversion, resampling, peak calculation, normalization, session-cache contention, output scaling and WAV writing. Cancellation of a waiting session acquisition is tested with the lock held, and cancelled writes remove their incomplete local output. The external ONNX Runtime session construction and a single inference invocation remain opaque blocking native calls; cancellation is checked immediately before and after those calls, but this does **not** claim they can be interrupted while executing. The real in-flight FFmpeg extraction test remains independent of the optional vocals path.

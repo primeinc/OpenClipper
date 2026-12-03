@@ -52,3 +52,5 @@ Windows run [46845488184](https://github.com/primeinc/OpenClipper/actions/runs/4
 5. Update WI-751 with merged SHA, exact acceptance evidence, artifact digest, review reconciliation and bounded limitations. Read back persisted terminal state.
 
 See [PRIVACY.md](PRIVACY.md) for data flows, consent boundaries, WebView2 configuration, provenance and trust limitations.
+
+Cancellation coverage includes additional native tests of vocals preprocessing and session-cache wait. GPU inference and ORT session construction remain opaque blocking calls: cancellation is checked before and after but not within their native implementation.
