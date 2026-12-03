@@ -15,7 +15,16 @@ const MAX_AUDIO: usize = 25 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 16_000;
 const CHUNK_SAMPLES: u32 = SAMPLE_RATE * 300;
+// Cloud preparation only; local editing and rendering have no artificial size ceiling.
+const MAX_CLOUD_SOURCE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+fn cloud_source_size_allowed(bytes:u64)->bool {bytes>0 && bytes<=MAX_CLOUD_SOURCE_BYTES}
+fn validate_cloud_source_size(path:&Path)->Result<(),String> {
+    let bytes=std::fs::metadata(path).map_err(|e|e.to_string())?.len();
+    if !cloud_source_size_allowed(bytes){return Err("Cloud source is empty or exceeds the 64 GiB preparation limit. Trim locally before uploading.".into());}
+    Ok(())
+}
 static ISOLATION_SLOT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+static SNAPSHOT_SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 // Native owns the authorized file handle, sample boundaries and upload bytes.
 // The renderer cannot substitute a path or an arbitrary payload after consent.
@@ -313,12 +322,24 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
             // Isolated audio creates several full-length 44.1 kHz buffers,
             // so its native limit is intentionally much smaller.
             validate_cloud_source_range(&source)?;
+            let slots=SNAPSHOT_SLOTS.get_or_init(||Arc::new(tokio::sync::Semaphore::new(2))).clone();
+            let snapshot_slot=loop {
+                preparation.check()?;
+                match slots.clone().try_acquire_owned() {
+                    Ok(slot)=>break slot,
+                    Err(tokio::sync::TryAcquireError::NoPermits)=>tokio::time::sleep(Duration::from_millis(25)).await,
+                    Err(_)=>return Err("Cloud source preparation unavailable".into()),
+                }
+            };
             let source_app=app.clone();let source_project=project_id.clone();let path=source.path.clone();
             let cancelled=preparation.cancelled.clone();
-            let media=tauri::async_runtime::spawn_blocking(move||{
+            let media_result=tauri::async_runtime::spawn_blocking(move||{
                 let path=super::media_source::scoped_source(&source_app,&source_project,&path)?;
+                validate_cloud_source_size(&path)?;
                 super::media_source::snapshot_cancellable(path,Some(&cancelled))
-            }).await.map_err(|e|e.to_string())??;
+            }).await.map_err(|e|e.to_string());
+            drop(snapshot_slot);
+            let media=media_result??;
             preparation.check()?;
             let identity=media.identity.clone();
             let approved=state.0.lock().await.cloud_sources.get(&source_key)==Some(&identity);
@@ -621,6 +642,12 @@ mod tests {
         assert_eq!(slots.available_permits(),2);
     }
 
+    #[test]
+    fn cloud_snapshot_limit_only_applies_to_external_preparation() {
+        assert!(!cloud_source_size_allowed(0));
+        assert!(cloud_source_size_allowed(MAX_CLOUD_SOURCE_BYTES));
+        assert!(!cloud_source_size_allowed(MAX_CLOUD_SOURCE_BYTES+1));
+    }
     #[test]
     fn privacy_source_ranges_bound_memory_by_isolation_mode() {
         let mut source=CloudSource{path:"fixture.wav".into(),start_sec:0.0,end_sec:600.0,isolate_vocals:false};

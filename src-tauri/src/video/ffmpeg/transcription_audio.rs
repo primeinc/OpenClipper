@@ -92,6 +92,17 @@ pub(crate) fn extract(file:File,name:Option<&str>,start:f64,end:f64,output:&Path
     let decoder=codec::context::Context::from_parameters(stream.parameters()).and_then(|c|c.decoder().audio()).map_err(|e|e.to_string())?;
     let first=unsafe{(*input.as_ptr()).start_time};
     let origin=if first==ffmpeg::ffi::AV_NOPTS_VALUE{0.0}else{first as f64/1_000_000.0};
+    // The source is a seekable native file handle. Do not decode hours of
+    // media from zero to extract a one-second clip near the end.
+    if start>2.0 {
+        let target=(origin+start-2.0)*1_000_000.0;
+        if !target.is_finite()||target<0.0||target>i64::MAX as f64 {
+            return Err("Invalid source seek timestamp".into());
+        }
+        let ts=target.round() as i64;
+        input.seek(ts,..ts).map_err(|e|format!("Cannot seek to selected audio range: {e}"))?;
+    }
+    check_cancelled(cancelled)?;
     let writer=WavWriter::create(output,WavSpec{channels:1,sample_rate:RATE,bits_per_sample:16,sample_format:SampleFormat::Int}).map_err(|e|e.to_string())?;
     let mut range=Range{decoder,graph:None,tb,origin,start,end,writer,written:0,limit:count as u32,has_audio:false,cancelled};
     // Decode from the beginning to retain preroll/timestamp semantics. Only the
@@ -189,6 +200,23 @@ mod privacy_tests{
         assert!(result.unwrap_err().contains("cancelled"),"Running extraction ignored cancellation");
     }
 
+    #[test]
+    fn late_native_range_seeks_into_long_source() {
+        let dir=tempfile::tempdir().unwrap();
+        let source=dir.path().join("long.wav");
+        let out=dir.path().join("late.wav");
+        let mut wav=hound::WavWriter::create(&source,hound::WavSpec{
+            channels:1,sample_rate:16_000,bits_per_sample:16,sample_format:hound::SampleFormat::Int
+        }).unwrap();
+        for n in 0..(180*16_000) {
+            wav.write_sample(if n>=175*16_000 && n<176*16_000 {201i16} else {0i16}).unwrap();
+        }
+        wav.finalize().unwrap();
+        super::extract(std::fs::File::open(&source).unwrap(),Some("long.wav"),175.0,176.0,&out,None).unwrap();
+        let pcm=hound::WavReader::open(out).unwrap().samples::<i16>().collect::<Result<Vec<_>,_>>().unwrap();
+        assert_eq!(pcm.len(),16_000);
+        assert!(pcm.iter().all(|v|*v==201),"Late-seek samples do not match original source");
+    }
     #[test]
     fn privacy_extraction_rejects_unbounded_and_nonexistent_intervals_before_output() {
         let dir=tempfile::tempdir().unwrap();

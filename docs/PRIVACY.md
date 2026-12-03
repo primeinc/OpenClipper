@@ -112,3 +112,7 @@ Optional vocals isolation is limited to **30 seconds per authorized source range
 ### Bounded orphaned native confirmation dialogs
 
 A five-minute dialog timeout releases the async caller's private media, but a running OS `blocking_show` worker cannot be forcibly stopped by cancelling its Tokio join handle. The native dialog capacity is therefore globally limited to **two** workers. Each blocking worker retains its owned semaphore permit until the actual dialog closes, even after its caller times out. Additional approvals fail closed after at most five minutes of bounded queueing rather than accumulating detached blocking threads/windows. A regression checks that both permits are held and eventually returned. A timed-out native dialog that remains visible must never revive a cancelled or expired cloud permit.
+
+### Native cloud preparation resource budget
+
+The 64 GiB input-size guard and two simultaneous source-hashing slots apply only to explicitly requested **cloud audio preparation**, not local editing, thumbnails, rendering or file exports. Local FFmpeg audio extraction seeks to a bounded preroll near the chosen range instead of decoding hours of preceding media. These controls prevent a stuck or broken cloud request from monopolizing the workstation without turning the desktop into a general-purpose security monitor.

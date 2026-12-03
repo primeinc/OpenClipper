@@ -70,3 +70,7 @@ Native source range validation is conditional: unisolated cloud transcription pe
 ### Windows native-dialog resource invariant
 
 Both source and provider native confirmations use the same two-worker permit pool. A timed-out join handle does **not** release the permit; the blocking dialog thread owns it until the underlying Windows dialog exits. Subsequent consent attempts wait with cancellation checks and a bounded queue timeout, then fail closed rather than creating additional orphan windows. The regression `privacy_abandoned_native_dialog_slots_remain_bounded` checks permit exhaustion and release independent of desktop UI timing.
+
+### Resource regression verification
+
+On the exact candidate run the native tests `cloud_snapshot_limit_only_applies_to_external_preparation` and `late_native_range_seeks_into_long_source`. The latter must produce the correct source samples from a late range in a 180-second local WAV. The source gate must limit parallel pre-consent hashing without affecting local rendering or exports. Build/runtime acceptance must refer to the new SHA, not an earlier green artifact.
