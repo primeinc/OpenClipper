@@ -121,6 +121,25 @@ try {
     }
     return false;
   }, 90000);
+  // A React root may exist underneath the opaque boot shell. Actual UI must
+  // be in the viewport and usable before we assert that Windows startup passed.
+  const visibleUi=await poll("visible, interactive local clipper UI",async()=>{
+    const state=await evaluate(targetUrl,"(function(){const root=document.getElementById('root');const shell=document.getElementById('open-clipper-boot-shell');const candidates=[...(root?.querySelectorAll('button,a,input,[role=button]')||[])];const visible=candidates.filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>8&&r.height>8&&s.display!=='none'&&s.visibility!=='hidden'&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth});return {overlay:!!shell,controls:visible.length,rootText:(root?.innerText||'').trim().length,viewport:[innerWidth,innerHeight],path:location.pathname}})()");
+    return !state.overlay&&state.controls>0&&state.rootText>35&&state.viewport[0]>=640&&state.viewport[1]>=400?state:false;
+  },35000);
+  console.log("PASS actual visible interactive desktop, no full-screen boot overlay",JSON.stringify(visibleUi));
+  const screenshotPs=[
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    "$bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds",
+    "$bmp=New-Object System.Drawing.Bitmap -ArgumentList $bounds.Width,$bounds.Height",
+    "$gfx=[System.Drawing.Graphics]::FromImage($bmp)",
+    "$gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)",
+    "$bmp.Save((Join-Path (Get-Location) 'ui-screen.png'),[System.Drawing.Imaging.ImageFormat]::Png)"
+  ].join("; ");
+  const screenshotResult=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",screenshotPs],{encoding:"utf8",timeout:15000});
+  if(screenshotResult.status!==0)throw Error("Cannot capture actual UI pixels: "+screenshotResult.stderr);
+  console.log("PASS actual Windows screen captured for independent visual inspection");
   const invoke = (cmd, args = {}, timeout = 5000) => evaluate(targetUrl,
     `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`, timeout);
   async function nativeDialog(cmd,args,title,choice="OK",nextDialog=null) {
@@ -174,9 +193,9 @@ try {
   assert.equal(await invoke("get_model_downloads_allowed"), false);
   assert.equal(await invoke("get_local_diagnostics_enabled"), false);
   const platformPrivacy = await invoke("get_webview_privacy_status");
-  assert.equal(platformPrivacy.customCrashReportingRequested,true,"Windows WebView2 must use the explicit pre-creation crash-reporting option");
+  assert.equal(platformPrivacy.customCrashReportingRequested,false,"The regular Tauri window must not claim a custom WebView2 privacy environment");
   assert.equal(platformPrivacy.appControlsPlatformTelemetry,false,"Do not advertise control of mandatory platform telemetry");
-  console.log("PASS WebView2 custom crash reporting option was read back before successful environment creation; not a packet-capture claim");
+  console.log("PASS standard Tauri WebView2 environment; no claim of OS-level crash-reporting control");
   const db = await invoke("local_database_info");
   assert.match(db.path, /com\.openclipper\.privacy[\\/]clipper\.sqlite3$/i);
   const id = randomUUID(), id2 = randomUUID();
