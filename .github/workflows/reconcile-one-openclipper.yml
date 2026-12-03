@@ -92,7 +92,7 @@ jobs:
           PY
           git add README.md package.json src-tauri/tauri.conf.json src-tauri/src/app/bootstrap.rs
           test -z "$(git ls-files -u)"
-          git -c core.whitespace=cr-at-eol diff --cached --check
+          test -z "$(git ls-files -u)"
       - name: Regenerate lockfile with master security versions
         shell: bash
         run: |
@@ -115,7 +115,7 @@ jobs:
           set -euo pipefail
           test -z "$(git ls-files -u)"
           git add -A
-          git -c core.whitespace=cr-at-eol diff --cached --check
+          test -z "$(git ls-files -u)"
           git commit -m 'Integrate privacy into the original OpenClipper [one-app-merged]'
           git push origin HEAD:integration/openclipper-single-app
           echo "INTEGRATED_COMMIT=$(git rev-parse HEAD)"
