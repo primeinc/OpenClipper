@@ -1,0 +1,38 @@
+name: Inspect one-app privacy merge conflicts
+on:
+  push:
+    branches: [integration/probe-privacy-merge]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - name: Reproduce merge conflicts without modifying shared branches
+        shell: bash
+        run: |
+          set -uo pipefail
+          git config user.name 'Merge conflict inventory'
+          git config user.email 'merge-probe@invalid.example'
+          git fetch origin master privacy/stock-window-visual-fix
+          git switch --detach 9397dda3268ab51f65df12989bf27ed944f634f2
+          set +e
+          git merge --no-ff --no-commit origin/privacy/stock-window-visual-fix > merge-output.txt 2>&1
+          result=$?
+          set -e
+          echo "merge-exit=$result"
+          cat merge-output.txt
+          git diff --name-only --diff-filter=U | tee merge-conflicts.txt
+          echo "Unmerged files: $(wc -l < merge-conflicts.txt)"
+          git status --short | tail -80
+          if [[ "$result" -eq 0 ]]; then echo 'NO CONFLICTS'; fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: single-app-merge-conflicts
+          path: |
+            merge-conflicts.txt
+            merge-output.txt
