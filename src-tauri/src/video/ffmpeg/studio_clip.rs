@@ -1,4 +1,3 @@
-use ffmpeg_next as ffmpeg;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -91,7 +90,8 @@ pub(crate) fn extract_studio_clip_blocking(
     start_sec: f64,
     end_sec: f64,
 ) -> Result<ExtractClipperStudioClipResult, String> {
-    let source = data_dir.join(STUDIO_CLIP_SOURCE_FILE);
+    if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec <= start_sec { return Err("Invalid editing range".into()); }
+    let source = crate::clipper::data::secure_child(data_dir, STUDIO_CLIP_SOURCE_FILE, false)?;
     if !source.is_file() {
         return Err(format!(
             "Missing {STUDIO_CLIP_SOURCE_FILE} in project data. Finish clip processing first."
@@ -100,7 +100,7 @@ pub(crate) fn extract_studio_clip_blocking(
     let source_str = source.to_string_lossy().to_string();
 
     ensure_ffmpeg_init()?;
-    let raw_duration = ffmpeg::format::input(&source)
+    let raw_duration = super::local_input(&source)
         .map_err(|e| format!("Cannot open video: {e}"))?
         .duration();
     let duration_secs = if raw_duration > 0 {
@@ -109,10 +109,11 @@ pub(crate) fn extract_studio_clip_blocking(
         0.0
     };
 
+    if duration_secs <= 0.0 || end_sec > duration_secs + 0.1 { return Err("Editing range exceeds source duration".into()); }
     let (window_start, window_end) = padded_window(start_sec, end_sec, duration_secs);
     let cut_start = snap_to_keyframe_blocking(source_str.clone(), window_start)?;
     let file_name = studio_clip_file_name(&studio_source_key(&source)?, cut_start, window_end);
-    let output = data_dir.join(&file_name);
+    let output = crate::clipper::data::secure_child(data_dir, &file_name, false)?;
 
     let reused = output.is_file() && is_newer_or_same(&output, &source);
     if !reused {
@@ -179,7 +180,7 @@ mod tests {
         let a = extract_studio_clip_blocking(&fixture.0, 12.0, 13.0).unwrap();
         assert!(!a.reused);
         assert!((a.offset_sec - 1.6683333333333334).abs() < 1e-9);
-        let mut output = ffmpeg::format::input(&fixture.0.join(&a.file_name)).unwrap();
+        let mut output = super::super::local_input(&fixture.0.join(&a.file_name)).unwrap();
         let (_, first_packet) = output.packets().next().unwrap();
         assert!(first_packet.is_key());
         assert_eq!(

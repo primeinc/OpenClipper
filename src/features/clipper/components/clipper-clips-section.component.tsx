@@ -31,8 +31,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
   onDeleteAutoPartsClip,
   onDeleteManualClip,
   onUpsertManualClip,
-  onOpenInStudio,
-  openingInStudio = false,
+  onExportEditPackage,
+  exportingEditPackage = false,
   rangeWords,
   collageRegions,
   disabledCollageRegionIds,
@@ -86,8 +86,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
           onSelectClip={onSelectClip}
           onDeleteManualClip={onDeleteManualClip}
           onUpsertManualClip={onUpsertManualClip}
-          onOpenInStudio={onOpenInStudio}
-          openingInStudio={openingInStudio}
+          onExportEditPackage={onExportEditPackage}
+          exportingEditPackage={exportingEditPackage}
           rangeWords={rangeWords}
           collageRegions={collageRegions}
           disabledCollageRegionIds={disabledCollageRegionIds}
@@ -119,8 +119,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
                 activeClipIndex={activeClipIndex}
                 onSelectClip={onSelectClip}
                 onDeleteClip={onDeleteAiClip}
-                onOpenInStudio={onOpenInStudio}
-                openingInStudio={openingInStudio}
+                onExportEditPackage={onExportEditPackage}
+                exportingEditPackage={exportingEditPackage}
                 hideTitle
                 {...transcriptProps}
               />
@@ -145,8 +145,8 @@ export const ClipperClipsSection: React.FC<ClipperClipsSectionProps> = ({
             activeClipIndex={activeClipIndex}
             onSelectClip={onSelectClip}
             onDeleteClip={onDeleteAutoPartsClip}
-            onOpenInStudio={onOpenInStudio}
-            openingInStudio={openingInStudio}
+            onExportEditPackage={onExportEditPackage}
+            exportingEditPackage={exportingEditPackage}
             hideTitle
             bottomInset={AUTO_PARTS_LENGTH_OVERLAY_PAD}
             {...transcriptProps}

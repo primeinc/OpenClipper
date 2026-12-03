@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import * as Sentry from "@sentry/react";
+import { recordLocalDiagnostic } from "../../../shared/utils/local-diagnostics.util";
 import { isTauri } from "../../../shared/utils/platform.util";
 import {
   createTauriNativeJobId,
@@ -43,21 +43,10 @@ export async function cleanYouTubeSources(projectId: string): Promise<void> {
 }
 
 function reportYouTubeImportError(code: string, phase: string, version: string): void {
-  Sentry.withScope((scope) => {
-    scope.clear();
-    scope.addEventProcessor((event) => {
-      delete event.breadcrumbs;
-      delete event.request;
-      delete event.user;
-      delete event.extra;
-      return event;
-    });
-    Sentry.captureMessage("YouTube import failed", {
-      level: "error",
-      fingerprint: ["youtube-import", phase, code],
-      tags: { import_code: code, import_phase: phase, extractor_version: version },
-    });
-  });
+  const safeCode = /^[a-z0-9_-]{1,40}$/i.test(code) ? code : "unknown";
+  const safePhase = /^[a-z0-9_-]{1,40}$/i.test(phase) ? phase : "unknown";
+  const safeVersion = /^[a-z0-9._-]{1,40}$/i.test(version) ? version : "unknown";
+  recordLocalDiagnostic("youtube-import-failed", { code: safeCode, phase: safePhase, version: safeVersion });
 }
 
 export async function downloadYouTubeSource(options: {

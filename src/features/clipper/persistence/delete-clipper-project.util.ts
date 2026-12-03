@@ -1,3 +1,4 @@
+import { clearProjectCloudPermissions } from "../../../services/project-cloud-privacy.service";
 import { projectsService } from "../../../services/projects.service";
 import { removeClipperProjectDataDir } from "./project-data-files.util";
 import { discardPendingClipperExports, settlePendingClipperExports } from "./clipper-export-persist.util";
@@ -13,6 +14,7 @@ import {
 } from "./project-write-lifecycle.util";
 
 export async function deleteClipperProject(projectId: string): Promise<void> {
+  clearProjectCloudPermissions(projectId);
   await pauseClipperProjectWrites(projectId);
   try {
     await Promise.all([

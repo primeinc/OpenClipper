@@ -1,3 +1,5 @@
+import { getNativeFilePath } from "../../platform/native-source.util";
+import { getProjectTranscriptionEngine } from "../../../../services/project-cloud-privacy.service";
 import {
   transcriptionService,
   isCloudTranscriptionEngine,
@@ -56,8 +58,9 @@ export async function runTranscribeStage(
     clipDuration,
     trimUnchanged,
     existingWords,
-    transcriptionEngine = "parakeet",
+    transcriptionEngine: configuredEngine = "parakeet",
   } = input;
+  const transcriptionEngine = await getProjectTranscriptionEngine(input.projectId, configuredEngine);
   const { isolateVocals: isolateVocalsMode, groqModel } = loadClipperSettings().transcription;
   const isolateVocals = isolateVocalsMode === "on";
 
@@ -166,6 +169,7 @@ export async function runTranscribeStage(
     input.projectId,
     {
       signal: options.signal,
+      sourcePath: getNativeFilePath(session.sourceFile) ?? undefined,
       clipStartSec: snappedStart,
       clipEndSec: end,
       engine: transcriptionEngine,

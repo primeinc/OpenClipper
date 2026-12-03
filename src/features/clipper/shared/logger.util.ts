@@ -1,11 +1,13 @@
+import { isLocalDiagnosticsEnabled } from "../../../shared/utils/local-diagnostics.util";
 const PREFIX = "[Clipper]";
 
 export function clipperLog(step: string, details?: Record<string, unknown>): void {
-  void step;
-  void details;
+  if (!isLocalDiagnosticsEnabled()) return;
+  console.debug(PREFIX, step, details ?? {});
 }
 
 export function clipperWarn(step: string, details?: Record<string, unknown>): void {
+  if (!isLocalDiagnosticsEnabled()) return;
   if (details) {
     console.warn(`${PREFIX} ${step}`, details);
   } else {
@@ -14,6 +16,7 @@ export function clipperWarn(step: string, details?: Record<string, unknown>): vo
 }
 
 export function clipperError(step: string, error: unknown, details?: Record<string, unknown>): void {
+  if (!isLocalDiagnosticsEnabled()) return;
   console.error(`${PREFIX} ${step}`, {
     ...details,
     error: error instanceof Error ? error.message : String(error),

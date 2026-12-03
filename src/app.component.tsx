@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, type ReactNode } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -6,58 +6,14 @@ import {
   Navigate,
 } from "react-router-dom";
 import { Box, ChakraProvider, createSystem, defaultConfig, Text } from "@chakra-ui/react";
-import * as Sentry from "@sentry/react";
-import { AuthInitializer } from "./features/authentication/components/auth-initalizer.component";
-import { PublicRoute } from "./features/authentication/components/public-route.component";
+import { recordLocalDiagnostic } from "./shared/utils/local-diagnostics.util";
 import { ThemeProvider, useTheme } from "./theme";
 import { ProjectLoadingScreen } from "./shared/components/project-loading-screen.component";
 import { Toaster } from "./shared/components/ui/toaster.component";
 import { OutlinedActionButton } from "./shared/components/buttons/outlined-action-button.component";
-import { DesktopAuthBridge } from "./features/authentication/components/desktop-auth-bridge.component";
 import { isTauri } from "./shared/utils/platform.util";
 import { ensureTauriFrontendSession } from "./shared/utils/tauri-native-jobs.util";
-import { AppUpdateInitializer } from "./features/settings/app-update-initializer.component";
 
-const AuthPage = lazy(() =>
-  import("./features/authentication/components/auth-page.component").then((m) => ({
-    default: m.AuthPage,
-  })),
-);
-const OAuthSuccess = lazy(() =>
-  import("./features/authentication/components/oauth-success.component").then((m) => ({
-    default: m.OAuthSuccess,
-  })),
-);
-const OAuthYoutubeCallback = lazy(() =>
-  import("./features/authentication/components/oauth-youtube-callback.component").then((m) => ({
-    default: m.OAuthYoutubeCallback,
-  })),
-);
-const OAuthMetaCallback = lazy(() =>
-  import("./features/authentication/components/oauth-social-callbacks.component").then((m) => ({
-    default: m.OAuthMetaCallback,
-  })),
-);
-const OAuthInstagramCallback = lazy(() =>
-  import("./features/authentication/components/oauth-social-callbacks.component").then((m) => ({
-    default: m.OAuthInstagramCallback,
-  })),
-);
-const OAuthThreadsCallback = lazy(() =>
-  import("./features/authentication/components/oauth-social-callbacks.component").then((m) => ({
-    default: m.OAuthThreadsCallback,
-  })),
-);
-const OAuthTikTokCallback = lazy(() =>
-  import("./features/authentication/components/oauth-social-callbacks.component").then((m) => ({
-    default: m.OAuthTikTokCallback,
-  })),
-);
-const OAuthXCallback = lazy(() =>
-  import("./features/authentication/components/oauth-social-callbacks.component").then((m) => ({
-    default: m.OAuthXCallback,
-  })),
-);
 const ClipperHomePage = lazy(() =>
   import("./features/clipper/pages/clipper-home-page.component").then((m) => ({
     default: m.ClipperHomePage,
@@ -126,30 +82,6 @@ function AppRoutes() {
           element={<Navigate to="/clipper" replace />}
         />
         <Route
-          path="/auth"
-          element={
-            <InteractiveRoute name="auth">
-              <PublicRoute>
-                <AuthPage />
-              </PublicRoute>
-            </InteractiveRoute>
-          }
-        />
-        <Route path="/login" element={<Navigate to="/auth" replace />} />
-        <Route path="/oauth/success" element={<InteractiveRoute name="oauth-success"><OAuthSuccess /></InteractiveRoute>} />
-        <Route
-          path="/oauth/youtube-connected"
-          element={<InteractiveRoute name="oauth-youtube"><OAuthYoutubeCallback /></InteractiveRoute>}
-        />
-        <Route path="/oauth/meta-connected" element={<InteractiveRoute name="oauth-meta"><OAuthMetaCallback /></InteractiveRoute>} />
-        <Route path="/oauth/instagram-connected" element={<InteractiveRoute name="oauth-instagram"><OAuthInstagramCallback /></InteractiveRoute>} />
-        <Route path="/oauth/threads-connected" element={<InteractiveRoute name="oauth-threads"><OAuthThreadsCallback /></InteractiveRoute>} />
-        <Route
-          path="/oauth/tiktok-connected"
-          element={<InteractiveRoute name="oauth-tiktok"><OAuthTikTokCallback /></InteractiveRoute>}
-        />
-        <Route path="/oauth/x-connected" element={<InteractiveRoute name="oauth-x"><OAuthXCallback /></InteractiveRoute>} />
-        <Route
           path="/clipper"
           element={<InteractiveRoute name="clipper-home"><ClipperHomePage /></InteractiveRoute>}
         />
@@ -196,16 +128,13 @@ function AppContent() {
       }}
     >
       <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-        <DesktopAuthBridge />
-        <AuthInitializer>
-          <AppRoutes />
-        </AuthInitializer>
+        <AppRoutes />
       </div>
     </div>
   );
 }
 
-function SentryErrorFallback({
+function LocalErrorFallback({
   error,
   resetError,
 }: {
@@ -237,7 +166,7 @@ function SentryErrorFallback({
           Application Error
         </Text>
         <Text color={theme.text.muted} mb={4}>
-          Something went wrong. The error has been reported. You can try again or restart the app.
+          Something went wrong. No error was sent to a remote service. You can try again or restart the app.
         </Text>
         <Box
           mb={4}
@@ -265,19 +194,28 @@ function SentryErrorFallback({
   );
 }
 
+class LocalErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean; error: unknown }> {
+  state = { failed: false, error: null as unknown };
+  static getDerivedStateFromError(error: unknown) { return { failed: true, error }; }
+  componentDidCatch() { recordLocalDiagnostic("react-boundary"); }
+  render() {
+    return this.state.failed
+      ? <LocalErrorFallback error={this.state.error} resetError={() => this.setState({ failed: false, error: null })} />
+      : this.props.children;
+  }
+}
+
 function App() {
   return (
     <ThemeProvider defaultMode="dark">
       <ChakraProvider value={system}>
-        <Sentry.ErrorBoundary fallback={SentryErrorFallback} showDialog={false}>
+        <LocalErrorBoundary>
           <FrontendReadySignal />
-          <AppUpdateInitializer>
             <Toaster />
             <Router basename={isTauri() ? "/" : import.meta.env.BASE_URL.replace(/\/+$/, "") || "/"}>
               <AppContent />
             </Router>
-          </AppUpdateInitializer>
-        </Sentry.ErrorBoundary>
+        </LocalErrorBoundary>
       </ChakraProvider>
     </ThemeProvider>
   );

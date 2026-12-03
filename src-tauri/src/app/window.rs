@@ -76,7 +76,7 @@ pub fn attach_webview_crash_recovery(window: &tauri::WebviewWindow) {
                             "WebView2 render process exited; reloading frontend (kind={kind:?})"
                         );
                         if let Err(error) = window_for_reload.eval(
-                            r#"(function(){try{sessionStorage.setItem('oc_webview_crash',JSON.stringify({at:Date.now(),kind:'render-process-exited'}));}catch(e){}})();window.location.reload();"#,
+                            r#"window.location.reload();"#,
                         ) {
                             log::error!("WebView2 reload after crash failed: {error}");
                         }

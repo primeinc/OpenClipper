@@ -1,4 +1,3 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { isTauri } from "../../../../shared/utils/platform.util";
 import { fetchCompleteImage } from "../../lib/media/fetch-complete-image.util";
 import {
@@ -17,13 +16,13 @@ let inflight: { path: string; promise: Promise<ImageBitmap | null> } | null = nu
 const listeners = new Set<() => void>();
 
 async function resolveLogoUrl(path: string): Promise<string> {
-  if (path.startsWith("blob:") || path.startsWith("data:") || path.startsWith("http")) {
+  if (path.startsWith("blob:") || path.startsWith("data:")) {
     return path;
   }
   if (isTauri() && isAbsoluteNativePath(path)) {
-    return resolvePlayableMediaUrl(path, convertFileSrc(path));
+    return resolvePlayableMediaUrl(path);
   }
-  return path;
+  throw new Error("Choose a local image file; remote logos are not supported in the privacy edition.");
 }
 
 async function loadBrandingLogo(path: string): Promise<ImageBitmap | null> {

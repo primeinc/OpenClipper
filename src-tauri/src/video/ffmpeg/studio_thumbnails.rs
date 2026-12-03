@@ -435,8 +435,8 @@ fn cached_thumbnails_result(
     let id = fs::read_to_string(cache_path).ok()?;
     let id = uuid::Uuid::parse_str(&id).ok()?.simple().to_string();
     let files = ThumbnailFiles::new(id);
-    let index_path = data_dir.join(&files.index);
-    if !data_dir.join(&files.pack).is_file()
+    let index_path = crate::clipper::data::secure_child(data_dir, &files.index, false).ok()?;
+    if !crate::clipper::data::secure_child(data_dir, &files.pack, false).ok()?.is_file()
         || !is_newer_or_same(&index_path, &data_dir.join(video_file_name))
     {
         return None;
@@ -468,7 +468,7 @@ fn cached_thumbnails_result(
         .or_else(|| index.get("cover_file"))
         .and_then(|v| v.as_str())
         .unwrap_or("thumb-0000.jpg");
-    if !data_dir.join(cover).is_file() {
+    if !crate::clipper::data::secure_child(data_dir, cover, false).ok()?.is_file() {
         return None;
     }
 
@@ -492,17 +492,17 @@ pub(crate) fn extract_studio_thumbnails_blocking(
     ensure_ffmpeg_init()?;
     fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
 
-    let video_path = data_dir.join(&video_file_name);
+    let video_path = crate::clipper::data::secure_child(&data_dir, &video_file_name, false)?;
     if !video_path.is_file() {
         return Err(format!(
             "Missing {video_file_name} in project data. Finish clip processing first."
         ));
     }
 
-    let cache_path = data_dir.join(format!(
+    let cache_path = crate::clipper::data::secure_child(&data_dir, &format!(
         ".studio-thumbnails-v5-{}.cache",
         studio_source_key(&video_path)?
-    ));
+    ), false)?;
 
     if !force {
         if let Some(cached) = cached_thumbnails_result(&data_dir, &video_file_name, &cache_path) {
@@ -512,7 +512,7 @@ pub(crate) fn extract_studio_thumbnails_blocking(
     }
     let files = ThumbnailFiles::new(uuid::Uuid::new_v4().simple().to_string());
 
-    let mut ictx = ffmpeg::format::input(&video_path).map_err(|e| format!("Input error: {e}"))?;
+    let mut ictx = super::local_input(&video_path).map_err(|e| format!("Input error: {e}"))?;
     let raw_duration = ictx.duration();
     let duration_secs = if raw_duration > 0 {
         raw_duration as f64 / 1_000_000.0

@@ -1,8 +1,6 @@
 use super::types::{ParakeetModelStatus, TranscriptionError};
-use crate::infra::model_cache::download_model_file_to_cache;
-use crate::infra::model_download::{
-    download_url_to_file, emit_model_download_event, extract_tar_bz2, sha256_file,
-};
+use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file};
+use crate::privacy::begin_model_download;
 use std::fs::{self};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,8 +12,6 @@ pub const MODEL_CDN_PREFIX: &str = "/models/nemo-parakeet-tdt-0.6b-v3-int8";
 pub const DEV_MODEL_REL_PATH: &str = "public/models/nemo-parakeet-tdt-0.6b-v3-int8";
 pub const MODEL_ARCHIVE_NAME: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
 const MODEL_MANIFEST_FILE: &str = "manifest.json";
-pub const MODEL_DOWNLOAD_URL: &str =
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
 
 const REQUIRED_FILES: [&str; 4] = [
     "encoder.int8.onnx",
@@ -223,165 +219,23 @@ pub fn delete_model(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn download_and_install_model(app: &AppHandle) -> Result<PathBuf, TranscriptionError> {
-    ensure_model_files(app)
-}
-
-pub fn ensure_model_files(app: &AppHandle) -> Result<PathBuf, TranscriptionError> {
-    let _guard = DOWNLOAD_LOCK
-        .lock()
+    let permit = begin_model_download().map_err(TranscriptionError::ModelLoad)?;
+    let _guard = DOWNLOAD_LOCK.lock()
         .map_err(|_| TranscriptionError::ModelLoad("Download lock poisoned".into()))?;
-
-    let cache_dir = model_dir_for_app(app).map_err(|error| TranscriptionError::ModelLoad(error))?;
-    if is_model_installed(&cache_dir) {
-        if verify_manifest(&cache_dir).is_ok() {
-            return Ok(cache_dir);
-        }
-        log::warn!("Parakeet cache failed manifest verification; re-downloading");
-        let _ = fs::remove_dir_all(&cache_dir);
-    }
-
-    if let Some(directory) = dev_model_dir() {
-        if is_model_installed(&directory) && verify_manifest(&directory).is_ok() {
-            return Ok(directory);
-        }
-    }
-
-    let models_root = cache_dir
-        .parent()
-        .ok_or_else(|| TranscriptionError::ModelLoad("Missing models directory".into()))?;
-    fs::create_dir_all(models_root).map_err(|error| {
-        TranscriptionError::ModelLoad(format!("Failed to create directory: {error}"))
-    })?;
-    fs::create_dir_all(&cache_dir).map_err(|error| {
-        TranscriptionError::ModelLoad(format!("Failed to create model directory: {error}"))
-    })?;
-
-    // The per-model manifest is required to validate the four model files.
-    // Download it first; previously the CDN path could never complete because
-    // only REQUIRED_FILES were fetched and verify_manifest then lacked it.
-    let manifest_local = cache_dir.join(MODEL_MANIFEST_FILE);
-    let manifest_remote = format!("{MODEL_CDN_PREFIX}/{MODEL_MANIFEST_FILE}");
-    let mut cdn_failed =
-        download_model_file_to_cache(app, &manifest_local, &manifest_remote).is_err();
-    if !cdn_failed {
-        for file in REQUIRED_FILES {
-            let local = cache_dir.join(file);
-            if local.is_file() && verify_file_hash(&local, file).unwrap_or(false) {
-                continue;
-            }
-            let remote = format!("{MODEL_CDN_PREFIX}/{file}");
-            if download_model_file_to_cache(app, &local, &remote).is_err() {
-                cdn_failed = true;
-                break;
-            }
-        }
-    }
-
-    if cdn_failed || !is_model_installed(&cache_dir) {
-        download_archive_fallback(app, models_root)?;
-        extract_archive(app, &models_root.join(MODEL_ARCHIVE_NAME), models_root)?;
-        rename_extracted_dir(models_root)?;
-    }
-
-    if !is_model_installed(&cache_dir) {
-        return Err(TranscriptionError::ModelLoad(
-            "Model is missing required files after download".into(),
-        ));
+    let cache_dir = model_dir_for_app(app).map_err(TranscriptionError::ModelLoad)?;
+    fs::create_dir_all(&cache_dir).map_err(|e| TranscriptionError::ModelLoad(e.to_string()))?;
+    for file in std::iter::once(MODEL_MANIFEST_FILE).chain(REQUIRED_FILES) {
+        download_model_file_to_cache(app, &cache_dir.join(file), &format!("{MODEL_CDN_PREFIX}/{file}"), permit)
+            .map_err(TranscriptionError::ModelLoad)?;
     }
     verify_manifest(&cache_dir)?;
     Ok(cache_dir)
 }
 
-fn rename_extracted_dir(models_root: &Path) -> Result<(), TranscriptionError> {
-    let extracted = models_root.join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8");
-    let target = models_root.join(MODEL_DIR_NAME);
-    if extracted.is_dir() && !target.is_dir() {
-        fs::rename(&extracted, &target).map_err(|error| {
-            TranscriptionError::ModelLoad(format!("Failed to move model: {error}"))
-        })?;
-    }
-    Ok(())
-}
-
-fn verify_manifest(model_dir: &Path) -> Result<(), TranscriptionError> {
-    let manifest_path = model_dir.join(MODEL_MANIFEST_FILE);
-    let manifest_bytes = fs::read(&manifest_path).map_err(|error| {
-        TranscriptionError::ModelLoad(format!(
-            "Missing model manifest ({}): {error}",
-            manifest_path.display()
-        ))
-    })?;
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).map_err(|error| {
-        TranscriptionError::ModelLoad(format!("Invalid model manifest: {error}"))
-    })?;
-    let files = manifest["files"].as_object().ok_or_else(|| {
-        TranscriptionError::ModelLoad("Model manifest is missing the files section".into())
-    })?;
-
+pub fn verify_manifest(model_dir: &Path) -> Result<(), TranscriptionError> {
     for file in REQUIRED_FILES {
-        let expected = files
-            .get(file)
-            .and_then(|entry| entry["sha256"].as_str())
-            .ok_or_else(|| {
-                TranscriptionError::ModelLoad(format!("Manifest is missing SHA for {file}"))
-            })?;
-        let path = model_dir.join(file);
-        let actual = sha256_file(&path).map_err(|error| {
-            TranscriptionError::ModelLoad(format!("Cannot read {}: {error}", path.display()))
-        })?;
-        if actual != expected {
-            return Err(TranscriptionError::ModelLoad(format!(
-                "SHA-256 mismatch for {file}"
-            )));
-        }
+        verify_model_file(&model_dir.join(file), &format!("{MODEL_CDN_PREFIX}/{file}"))
+            .map_err(TranscriptionError::ModelLoad)?;
     }
-    Ok(())
-}
-
-fn verify_file_hash(path: &Path, file_name: &str) -> Result<bool, TranscriptionError> {
-    let manifest_path = path.parent().unwrap_or(path).join(MODEL_MANIFEST_FILE);
-    let manifest_bytes = fs::read(&manifest_path)
-        .map_err(|error| TranscriptionError::ModelLoad(format!("Missing manifest: {error}")))?;
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes)
-        .map_err(|error| TranscriptionError::ModelLoad(format!("Manifest: {error}")))?;
-    let expected = manifest["files"][file_name]["sha256"]
-        .as_str()
-        .ok_or_else(|| TranscriptionError::ModelLoad(format!("Missing SHA for {file_name}")))?;
-    let actual = sha256_file(path).map_err(|error| TranscriptionError::ModelLoad(error))?;
-    Ok(actual == expected)
-}
-
-fn download_archive_fallback(
-    app: &AppHandle,
-    models_root: &Path,
-) -> Result<(), TranscriptionError> {
-    let archive_path = models_root.join(MODEL_ARCHIVE_NAME);
-    if archive_path.is_file() {
-        return Ok(());
-    }
-    download_archive(app, &archive_path)
-}
-
-fn download_archive(app: &AppHandle, archive_path: &Path) -> Result<(), TranscriptionError> {
-    download_url_to_file(
-        app,
-        MODEL_DOWNLOAD_URL,
-        archive_path,
-        MODEL_ARCHIVE_NAME,
-        None,
-        None,
-    )
-    .map_err(|error| TranscriptionError::ModelLoad(error))
-}
-
-fn extract_archive(
-    app: &AppHandle,
-    archive_path: &Path,
-    models_root: &Path,
-) -> Result<(), TranscriptionError> {
-    extract_tar_bz2(archive_path, models_root).map_err(|error| {
-        TranscriptionError::ModelLoad(format!("Failed to extract archive: {error}"))
-    })?;
-    emit_model_download_event(app, MODEL_DIR_NAME, 1, Some(1), true, None);
     Ok(())
 }

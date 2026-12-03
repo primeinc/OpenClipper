@@ -1,3 +1,4 @@
+import { ProjectPrivacySettings } from "../components/settings/project-privacy-settings.component";
 import React from "react";
 import { Box, Center, Text } from "@chakra-ui/react";
 import { ClipperLayout } from "../components/clipper-layout.component";
@@ -56,6 +57,7 @@ export function ClipperSessionView({ project, token, loaded }: ClipperSessionVie
         ? { label: "Back to upload", onClick: () => setSourceMode("file"), disabled: importProgress !== null }
         : visibility.layoutBackLink}
     >
+      <ProjectPrivacySettings key={project.id} projectId={project.id} />
       {visibility.showUpload && (
         <ClipperSourcePicker
           projectId={project.id} onFile={handleFile} onYouTubeFile={handleYouTubeFile} fill

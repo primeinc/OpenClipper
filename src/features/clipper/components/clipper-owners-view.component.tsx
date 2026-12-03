@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import { Plus } from "lucide-react";
 import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
@@ -6,118 +6,35 @@ import { StyledModal } from "../../../shared/components/styled-modal.component";
 import { ThemedInput } from "../../../shared/components/ui/themed-input.component";
 import { SecondaryMainTitle } from "../../../shared/fonts/secondary-main-title.font";
 import { useTheme } from "../../../theme";
-import { useAuth } from "../../../shared/hooks/use-auth.hook";
-import { useYoutubeStore } from "../../../stores/use-youtube-store.store";
-import { useSocialStore } from "../../../stores/use-social-store.store";
-import { refreshAllIntegrations } from "../../../stores/refresh-all-integrations.util";
 import { useClipperOwners } from "../hooks/use-clipper-owners.hook";
-import { fetchClipperOwnerProjects, type ClipperProjectSummary, type ClipperOwnerChannelRecord } from "../persistence/clipper-owner-db-api.util";
-import {
-  buildAvailableOwnerChannels,
-  diffOwnerChannelSelection,
-  ownerChannelsNeedingDisplayNameSync,
-  resolveOwnerChannels,
-  type AvailableOwnerChannel,
-} from "../shared/clipper-owner-channels.util";
+import { fetchClipperOwnerProjects, type ClipperProjectSummary } from "../persistence/clipper-owner-db-api.util";
 import { appToast } from "../../../shared/utils/toast.service";
 import type { ClipperLayoutBackLink } from "../components/clipper-layout.component";
 import { ClipperOwnerDetailPanel } from "./clipper-owner-detail-panel.component";
 import { ClipperOwnerListRow } from "./clipper-owner-list-row.component";
-import { ClipperOwnerChannelPicker } from "./clipper-owner-channel-picker.component";
 
-type OwnersScreen = "list" | "detail" | "channels";
+type OwnersScreen = "list" | "detail";
 
 interface ClipperOwnersViewProps {
-  onOpenIntegrations?: () => void;
   onHeaderBackChange?: (back: ClipperLayoutBackLink | null) => void;
 }
 
-export function ClipperOwnersView({ onOpenIntegrations, onHeaderBackChange }: ClipperOwnersViewProps) {
+export function ClipperOwnersView({ onHeaderBackChange }: ClipperOwnersViewProps) {
   const { theme } = useTheme();
-  const { user, token, isAuthenticated, sessionMode } = useAuth();
-  const canUseAccountFeatures = Boolean(
-    user && token && isAuthenticated && sessionMode === "online",
-  );
   const {
     owners,
     loading,
     saveOwner,
     removeOwner,
-    saveOwnerChannel,
-    removeOwnerChannel,
-    loadOwnerChannels,
   } = useClipperOwners();
-  const youtubeConnections = useYoutubeStore((state) => state.connections);
-  const socialPlatforms = useSocialStore((state) => state.platforms);
   const [screen, setScreen] = useState<OwnersScreen>("list");
   const [selectedOwnerId, setSelectedOwnerId] = useState<string | null>(null);
-  const [channels, setChannels] = useState<ClipperOwnerChannelRecord[]>([]);
   const [projects, setProjects] = useState<ClipperProjectSummary[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [newOwnerName, setNewOwnerName] = useState("");
 
   const selectedOwner = owners.find((owner) => owner.id === selectedOwnerId) ?? null;
-
-  const availableChannels = useMemo(
-    () => buildAvailableOwnerChannels({
-      youtubeConnections,
-      socialPlatforms,
-    }),
-    [youtubeConnections, socialPlatforms],
-  );
-
-  const resolvedChannels = useMemo(
-    () => resolveOwnerChannels(channels, availableChannels),
-    [channels, availableChannels],
-  );
-
-  const refreshOwnerData = useCallback(async (ownerId: string) => {
-    const linked = await loadOwnerChannels(ownerId);
-    setChannels(linked);
-
-    if (!canUseAccountFeatures) return;
-
-    const available = buildAvailableOwnerChannels({
-      youtubeConnections,
-      socialPlatforms,
-    });
-    const resolved = resolveOwnerChannels(linked, available);
-    const stale = ownerChannelsNeedingDisplayNameSync(resolved);
-    if (stale.length === 0) return;
-
-    await Promise.all(
-      stale.map((item) =>
-        saveOwnerChannel({
-          id: item.linked.id,
-          ownerId: item.linked.ownerId,
-          platform: item.linked.platform,
-          externalId: item.linked.externalId,
-          displayName: item.displayName,
-        }),
-      ),
-    );
-    setChannels(await loadOwnerChannels(ownerId));
-  }, [
-    canUseAccountFeatures,
-    loadOwnerChannels,
-    saveOwnerChannel,
-    socialPlatforms,
-    youtubeConnections,
-  ]);
-
-  useEffect(() => {
-    if (!canUseAccountFeatures) return;
-    void refreshAllIntegrations();
-  }, [canUseAccountFeatures]);
-
-  useEffect(() => {
-    if (!selectedOwnerId || screen === "list") {
-      setChannels([]);
-      return;
-    }
-    void refreshOwnerData(selectedOwnerId).catch(() => appToast.error("Could not load owner channels"));
-  }, [selectedOwnerId, screen, refreshOwnerData, owners]);
 
   useEffect(() => {
     let active = true;
@@ -153,10 +70,6 @@ export function ClipperOwnersView({ onOpenIntegrations, onHeaderBackChange }: Cl
     setSelectedOwnerId(null);
   }, []);
 
-  const handleBackToDetail = useCallback(() => {
-    setScreen("detail");
-  }, []);
-
   useEffect(() => {
     if (!onHeaderBackChange) return;
 
@@ -171,13 +84,7 @@ export function ClipperOwnersView({ onOpenIntegrations, onHeaderBackChange }: Cl
       });
       return;
     }
-    if (screen === "channels" && selectedOwner) {
-      onHeaderBackChange({
-        label: `Back to ${selectedOwner.name}`,
-        onClick: handleBackToDetail,
-      });
-    }
-  }, [screen, selectedOwner, handleBackToList, handleBackToDetail, onHeaderBackChange]);
+  }, [screen, handleBackToList, onHeaderBackChange]);
 
   useEffect(() => {
     return () => onHeaderBackChange?.(null);
@@ -191,47 +98,12 @@ export function ClipperOwnersView({ onOpenIntegrations, onHeaderBackChange }: Cl
     appToast.success("Owner deleted");
   }, [removeOwner, selectedOwner]);
 
-  const handleChannelsChange = useCallback(async (selected: AvailableOwnerChannel[]) => {
-    if (!selectedOwner) return;
-    const { toAdd, toRemove } = diffOwnerChannelSelection(channels, selected);
-    try {
-      for (const channel of toRemove) {
-        await removeOwnerChannel(channel.id);
-      }
-      for (const channel of toAdd) {
-        await saveOwnerChannel({
-          ownerId: selectedOwner.id,
-          platform: channel.platform,
-          externalId: channel.externalId,
-          displayName: channel.displayName,
-        });
-      }
-      await refreshOwnerData(selectedOwner.id);
-    } catch (error) {
-      await refreshOwnerData(selectedOwner.id);
-      throw error;
-    }
-  }, [channels, refreshOwnerData, removeOwnerChannel, saveOwnerChannel, selectedOwner]);
-
-  if (screen === "channels" && selectedOwner) {
-    return (
-      <ClipperOwnerChannelPicker
-        availableChannels={availableChannels}
-        linkedChannels={channels}
-        onSelectionChange={handleChannelsChange}
-        onOpenIntegrations={() => onOpenIntegrations?.()}
-      />
-    );
-  }
-
   if (screen === "detail" && selectedOwner) {
     return (
       <ClipperOwnerDetailPanel
         owner={selectedOwner}
-        channels={resolvedChannels}
         projects={projects}
         projectsLoading={projectsLoading}
-        onManageChannels={() => setScreen("channels")}
         onSave={async (name, notes) => {
           await saveOwner({ id: selectedOwner.id, name, notes });
           appToast.success("Owner saved");
@@ -253,7 +125,7 @@ export function ClipperOwnersView({ onOpenIntegrations, onHeaderBackChange }: Cl
             Owners
           </SecondaryMainTitle>
           <Text color={theme.text.muted}>
-            Group projects under content owners and link integrated channels for publishing.
+            Group local projects under content owners.
           </Text>
         </VStack>
         <VStack align="stretch" gap={2} minW={{ base: "full", sm: "240px" }}>
@@ -288,7 +160,7 @@ export function ClipperOwnersView({ onOpenIntegrations, onHeaderBackChange }: Cl
             No owners yet
           </Text>
           <Text color={theme.text.muted} mb={5}>
-            Create an owner to assign projects and connect integrated channels.
+            Create an owner to organize projects.
           </Text>
           <OutlinedActionButton
             width="100%"

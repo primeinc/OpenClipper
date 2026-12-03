@@ -32,7 +32,7 @@ serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2"
 serialize-to-javascript = "0.1.2"
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = [] }
 tauri-plugin-log = "2"
 dirs = "6"
 ffmpeg-next = { git = "https://github.com/zmwangx/rust-ffmpeg.git", version = "8.1.0" }
@@ -47,7 +47,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 url = "2"
 percent-encoding = "2"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "http2", "json", "cookies"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "http2", "json", "cookies", "multipart"] }
 sha2 = "0.10"
 sherpa-onnx = { path = "vendor/sherpa-onnx", default-features = false, features = ["shared"] }
 crossbeam-channel = "0.5"
@@ -56,6 +56,7 @@ bzip2 = "0.5"
 uuid = { version = "1", features = ["v4", "v5"] }
 http-range-header = "0.4"
 hound = "3.5"
+tempfile = "3"
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml"] }
 ndarray = "0.16"
 realfft = "3.4"
@@ -92,17 +93,18 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target."cfg(windows)".dependencies]
 rquickjs = "=0.14.0"
-tempfile = "3"
 webview2-com = "0.38"
 windows-collections = "0.2"
 windows = { version = "0.61", features = [
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
+  "Win32_Security_Credentials",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
   "AI_MachineLearning",
   "Foundation_Collections",
   "Win32_Storage_Packaging_Appx",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
   "Win32_System_ProcessStatus",
