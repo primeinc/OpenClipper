@@ -278,6 +278,11 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
                 let selected=if source.isolate_vocals{
                     let vocals=dir.path().join("vocals.wav");
                     crate::transcription::vocals_isolate::isolate_vocals_to_wav(&prep_app,&wav,&vocals,None,Some(&cancelled))?;
+                    super::media_source::check_cancelled(Some(&cancelled))?;
+                    // The full mix is more sensitive than the isolated input.
+                    // Keep only the vocals file for an authorized upload permit.
+                    std::fs::remove_file(&wav)
+                        .map_err(|error| format!("Cannot discard raw temporary audio: {error}"))?;
                     vocals
                 }else{wav};
                 super::media_source::check_cancelled(Some(&cancelled))?;

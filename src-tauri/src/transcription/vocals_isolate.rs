@@ -203,6 +203,7 @@ fn stft_channel(
     samples: &[f32],
     planner: &mut RealFftPlanner<f32>,
     spectrum: &mut [f32],
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(), String> {
     // samples length == CHUNK_SIZE; torch center=True → reflect pad TRIM each side.
     let padded = reflect_pad(samples, TRIM);
@@ -212,6 +213,7 @@ fn stft_channel(
     debug_assert_eq!(padded.len(), CHUNK_SIZE + N_FFT);
 
     for t in 0..DIM_T {
+        if t % 8 == 0 { check_cancelled(cancelled)?; }
         let start = t * HOP;
         let mut frame = vec![0.0f32; N_FFT];
         for i in 0..N_FFT {
@@ -228,13 +230,15 @@ fn stft_channel(
             spectrum[base + 1] = bin.im;
         }
     }
+    check_cancelled(cancelled)?;
     Ok(())
 }
 
-fn pack_stereo_spectrogram(left_spec: &[f32], right_spec: &[f32]) -> Vec<f32> {
+fn pack_stereo_spectrogram(left_spec: &[f32], right_spec: &[f32], cancelled: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
     // ONNX [1, 4, DIM_F, DIM_T] — L_re, L_im, R_re, R_im
     let mut out = vec![0.0f32; DIM_C * DIM_F * DIM_T];
     for f in 0..DIM_F {
+        if f % 16 == 0 { check_cancelled(cancelled)?; }
         for t in 0..DIM_T {
             let src = (f * DIM_T + t) * 2;
             let dst_t = f * DIM_T + t;
@@ -244,15 +248,16 @@ fn pack_stereo_spectrogram(left_spec: &[f32], right_spec: &[f32]) -> Vec<f32> {
             out[3 * DIM_F * DIM_T + dst_t] = right_spec[src + 1];
         }
     }
-    // UVR zeros the lowest 3 bins to reduce rumble.
     for c in 0..DIM_C {
+        check_cancelled(cancelled)?;
         for f in 0..3.min(DIM_F) {
             for t in 0..DIM_T {
                 out[c * DIM_F * DIM_T + f * DIM_T + t] = 0.0;
             }
         }
     }
-    out
+    check_cancelled(cancelled)?;
+    Ok(out)
 }
 
 fn istft_channel(
@@ -260,6 +265,7 @@ fn istft_channel(
     re: &[f32],
     im: &[f32],
     planner: &mut RealFftPlanner<f32>,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, String> {
     let c2r = planner.plan_fft_inverse(N_FFT);
     let mut scratch = c2r.make_scratch_vec();
@@ -269,6 +275,7 @@ fn istft_channel(
     let mut w_acc = vec![0.0f32; padded_len];
 
     for t in 0..DIM_T {
+        if t % 8 == 0 { check_cancelled(cancelled)?; }
         let mut spectrum = c2r.make_input_vec();
         for f in 0..N_BINS {
             if f < DIM_F {
@@ -301,16 +308,19 @@ fn istft_channel(
 
     let mut out = vec![0.0f32; CHUNK_SIZE];
     for i in 0..CHUNK_SIZE {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
         let idx = i + TRIM;
         let denom = w_acc[idx].max(1e-8);
         out[i] = acc[idx] / denom;
     }
+    check_cancelled(cancelled)?;
     Ok(out)
 }
 
 fn unpack_and_istft(
     pred: &[f32],
     planner: &mut RealFftPlanner<f32>,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(Vec<f32>, Vec<f32>), String> {
     let plane = DIM_F * DIM_T;
     if pred.len() < DIM_C * plane {
@@ -324,8 +334,10 @@ fn unpack_and_istft(
     let l_im = &pred[1 * plane..2 * plane];
     let r_re = &pred[2 * plane..3 * plane];
     let r_im = &pred[3 * plane..4 * plane];
-    let left = istft_channel(l_re, l_im, planner)?;
-    let right = istft_channel(r_re, r_im, planner)?;
+    let left = istft_channel(l_re, l_im, planner, cancelled)?;
+    check_cancelled(cancelled)?;
+    let right = istft_channel(r_re, r_im, planner, cancelled)?;
+    check_cancelled(cancelled)?;
     Ok((left, right))
 }
 
@@ -357,30 +369,32 @@ fn read_wav_f32(path: &Path, cancelled: Option<&AtomicBool>) -> Result<(Vec<f32>
 
 fn write_wav_f32_mono(path: &Path, samples: &[f32], sample_rate: u32, cancelled: Option<&AtomicBool>) -> Result<(), String> {
     check_cancelled(cancelled)?;
-    let mut created = false;
-    let result = (|| -> Result<(), String> {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(path, spec)
-            .map_err(|error| format!("Failed to create WAV: {error}"))?;
-        created = true;
+    let spec = hound::WavSpec {
+        channels: 1, sample_rate, bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    // Each operation owns a distinct staging file. Dropping it on cancellation
+    // cannot delete or truncate another job's successful destination.
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut stage = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("Failed to stage vocals WAV: {error}"))?;
+    {
+        let mut writer = hound::WavWriter::new(stage.as_file_mut(), spec)
+            .map_err(|error| format!("Failed to create staged WAV: {error}"))?;
         for (i, &sample) in samples.iter().enumerate() {
             if i % 4_096 == 0 { check_cancelled(cancelled)?; }
             let clipped = sample.clamp(-1.0, 1.0);
-            let value = (clipped * i16::MAX as f32).round() as i16;
-            writer.write_sample(value)
+            writer.write_sample((clipped * i16::MAX as f32).round() as i16)
                 .map_err(|error| format!("Failed to write WAV sample: {error}"))?;
         }
         check_cancelled(cancelled)?;
-        writer.finalize().map_err(|error| format!("Failed to finalize WAV: {error}"))
-    })();
-    // Never present an incomplete output as a successful local vocals file.
-    if created && result.is_err() { let _ = fs::remove_file(path); }
-    result
+        writer.finalize().map_err(|error| format!("Failed to finalize WAV: {error}"))?;
+    }
+    check_cancelled(cancelled)?;
+    // tempfile 3.27.0 persist atomically replaces an existing destination;
+    // no failing/cancelling job ever unlinks a shared published path.
+    stage.persist(path).map_err(|error| format!("Failed to publish staged WAV: {error}"))?;
+    Ok(())
 }
 
 fn interleaved_to_planar_stereo(interleaved: &[f32], channels: u16, cancelled: Option<&AtomicBool>) -> Result<(Vec<f32>, Vec<f32>), String> {
@@ -499,11 +513,22 @@ fn get_or_create_session(
     onnx_path: &Path,
     cancelled: Option<&AtomicBool>,
 ) -> Result<(std::sync::MutexGuard<'static, Option<CachedSession>>, String, bool), String> {
+    get_or_create_session_observed(onnx_path, cancelled, None)
+}
+
+// The observer is used by the regression to establish actual lock contention,
+// not just that a worker thread was spawned before setting cancellation.
+fn get_or_create_session_observed(
+    onnx_path: &Path,
+    cancelled: Option<&AtomicBool>,
+    on_contended: Option<&dyn Fn()>,
+) -> Result<(std::sync::MutexGuard<'static, Option<CachedSession>>, String, bool), String> {
     let mut cache = loop {
         check_cancelled(cancelled)?;
         match SESSION_CACHE.try_lock() {
             Ok(guard) => break guard,
             Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(observer) = on_contended { observer(); }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -649,20 +674,24 @@ fn isolate_vocals_at_model(
 
         let mut left_spec = vec![0.0f32; DIM_F * DIM_T * 2];
         let mut right_spec = vec![0.0f32; DIM_F * DIM_T * 2];
-        stft_channel(chunk_l, &mut planner, &mut left_spec)?;
-        stft_channel(chunk_r, &mut planner, &mut right_spec)?;
-        let spek = pack_stereo_spectrogram(&left_spec, &right_spec);
+        stft_channel(chunk_l, &mut planner, &mut left_spec, cancelled)?;
+        stft_channel(chunk_r, &mut planner, &mut right_spec, cancelled)?;
+        let spek = pack_stereo_spectrogram(&left_spec, &right_spec, cancelled)?;
 
         let input_tensor = Tensor::from_array(([1usize, DIM_C, DIM_F, DIM_T], spek))
             .map_err(|error| format!("ORT input tensor: {error}"))?;
+        check_cancelled(cancelled)?;
         let outputs = session
             .run(ort::inputs!["input" => input_tensor])
             .map_err(|error| format!("MDX inference: {error}"))?;
+        // A revoked request must not perform host iSTFT after opaque inference.
+        check_cancelled(cancelled)?;
         let (_shape, data) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|error| format!("MDX output extract: {error}"))?;
 
-        let (wav_l, wav_r) = unpack_and_istft(data, &mut planner)?;
+        let (wav_l, wav_r) = unpack_and_istft(data, &mut planner, cancelled)?;
+        check_cancelled(cancelled)?;
         // Drop STFT edge trim; keep GEN_SIZE samples.
         let keep = &wav_l[TRIM..TRIM + GEN_SIZE];
         let keep_r = &wav_r[TRIM..TRIM + GEN_SIZE];
@@ -786,8 +815,12 @@ mod tests {
         assert_eq!(resample_linear(&source, 16_000, 44_100, Some(&cancelled)).unwrap().len(), 132_300);
         let output = dir.path().join("output.wav");
         cancelled.store(true, Ordering::Release);
+        std::fs::write(&output, b"existing successful job bytes").unwrap();
         assert!(write_wav_f32_mono(&output, &source, 16_000, Some(&cancelled)).is_err());
-        assert!(!output.exists());
+        assert_eq!(std::fs::read(&output).unwrap(), b"existing successful job bytes");
+        cancelled.store(false, Ordering::Release);
+        write_wav_f32_mono(&output, &source, 16_000, Some(&cancelled)).unwrap();
+        assert_eq!(read_wav_f32(&output, None).unwrap().0.len(), source.len());
     }
 
     #[test]
@@ -797,12 +830,18 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_flag = cancelled.clone();
         let (tx, rx) = mpsc::channel();
+        let (contended_tx, contended_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let result = get_or_create_session(Path::new("not-a-model.onnx"), Some(&worker_flag))
+            let on_contended = || { let _ = contended_tx.send(()); };
+            let result = get_or_create_session_observed(
+                Path::new("not-a-model.onnx"), Some(&worker_flag), Some(&on_contended))
                 .map(|_| ()).map_err(|error| error);
             let _ = tx.send(result);
         });
-        std::thread::sleep(Duration::from_millis(40));
+        // The worker must actually encounter WouldBlock while this test owns
+        // SESSION_CACHE. A fixed sleep would not prove that on a busy runner.
+        contended_rx.recv_timeout(Duration::from_secs(1))
+            .expect("Worker did not enter the session-cache wait loop");
         cancelled.store(true, Ordering::Release);
         let result = rx.recv_timeout(Duration::from_millis(500));
         drop(guard);

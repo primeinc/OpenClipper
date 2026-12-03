@@ -54,3 +54,7 @@ Windows run [46845488184](https://github.com/primeinc/OpenClipper/actions/runs/4
 See [PRIVACY.md](PRIVACY.md) for data flows, consent boundaries, WebView2 configuration, provenance and trust limitations.
 
 Cancellation coverage includes additional native tests of vocals preprocessing and session-cache wait. GPU inference and ORT session construction remain opaque blocking calls: cancellation is checked before and after but not within their native implementation.
+
+### Exact cancellation and staged-file proof
+
+Inspect the current native tests for observed session-cache contention, cancellable STFT/iSTFT host loops, and safe replacement of an existing vocals file using a job-owned `tempfile::NamedTempFile` (locked version 3.27.0). The system removes raw full-mix `native.wav` after successful vocals isolation and retains only the selected derived file during any authorized cloud permit. The final cancellation check precedes the atomic file replacement; an individual ONNX inference call remains opaque. CI success on an earlier SHA does not validate these new paths.
