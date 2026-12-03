@@ -168,7 +168,7 @@ The full analysis retains candidate layouts, scores, and decision reasons. The a
 
 ## Models
 
-Download speech and vocals models from the setup screen or Settings. The normal desktop cache is `%LOCALAPPDATA%\com.openclipper.app\models\`.
+Download speech and vocals models from the setup screen or Settings. The normal desktop cache is `%APPDATA%\com.openclipper.app\models\`.
 
 | Model | Directory name | Desktop lookup |
 | ----- | -------------- | -------------- |

@@ -53,7 +53,7 @@ static DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn model_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
-        .app_local_data_dir()
+        .app_data_dir()
         .map(|dir| dir.join("models").join(MODEL_DIR_NAME))
         .map_err(|error| format!("Cannot resolve Whisper model directory: {error}"))
 }

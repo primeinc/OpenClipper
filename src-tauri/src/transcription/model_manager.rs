@@ -33,7 +33,7 @@ pub fn legacy_model_dir_for_app(app: &AppHandle) -> Result<PathBuf, String> {
 fn model_subdir_for_app(app: &AppHandle, dir_name: &str) -> Result<PathBuf, String> {
     let data_dir = app
         .path()
-        .app_local_data_dir()
+        .app_data_dir()
         .map_err(|error| format!("Cannot resolve data directory: {error}"))?;
     Ok(data_dir.join("models").join(dir_name))
 }

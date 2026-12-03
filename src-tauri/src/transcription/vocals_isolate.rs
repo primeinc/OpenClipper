@@ -67,7 +67,7 @@ pub fn model_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
     let app_data = app
         .path()
-        .app_local_data_dir()
+        .app_data_dir()
         .map(|dir| dir.join("models").join(MODEL_DIR_NAME))
         .map_err(|error| format!("Cannot resolve vocals model directory: {error}"))?;
     if installed(&app_data) {
