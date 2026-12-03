@@ -83,8 +83,8 @@ jobs:
           report_src = report.read_text()
           report_src = report_src.replace('import type { ClipperQualityPreset, ClipperResolutionCap }', 'import type { ClipperCodecAcceleration, ClipperQualityPreset, ClipperResolutionCap }')
           report_src = report_src.replace('sample?: { width: number; height: number };', 'sample?: { width: number; height: number; path?: "direct" | "canvas" };')
-          report_src = report_src.replace('  sourceKind?: "native-path" | "blob";', '  sourceKind?: "native-path" | "blob";\\n  videoDecoder?: "native-ffmpeg" | "webcodecs";')
-          report_src = report_src.replace('  encoder?: VideoEncoderConfig;', '  encoder?: VideoEncoderConfig;\\n  codecPreferences?: { decode: ClipperCodecAcceleration; requestedEncode: ClipperCodecAcceleration; selectedEncode: ClipperCodecAcceleration };')
+          report_src = report_src.replace('  sourceKind?: "native-path" | "blob";', '  sourceKind?: "native-path" | "blob";\n  videoDecoder?: "native-ffmpeg" | "webcodecs";')
+          report_src = report_src.replace('  encoder?: VideoEncoderConfig;', '  encoder?: VideoEncoderConfig;\n  codecPreferences?: { decode: ClipperCodecAcceleration; requestedEncode: ClipperCodecAcceleration; selectedEncode: ClipperCodecAcceleration };')
           assert 'codecPreferences?:' in report_src
           report.write_text(report_src)
           readme = Path('README.md')
