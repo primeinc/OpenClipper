@@ -11,7 +11,7 @@ This document describes how to prove and distribute a specific revision of the W
 | Windows | Locked Cargo resolution and unchanged Tauri manifest/lockfile; packaged desktop and MCP binaries; real native dialog and project/provider authorization tests |
 | Media | Real UI-driven rendering, independent picture identity/PTS check, local editing-package export |
 | Privacy | Denied default behavior, positive proxy control, project/provider separation, native source binding and trusted publication confirmation, cancellation and revocation |
-| Review | Code and security review completed against the exact accepted head; original six PR #2 security findings individually reconciled |
+| Review | Exact-head code and security review of real app-level egress/correctness risks; original PR #2 security findings reconciled against the scoped vendor-SaaS removal requirement |
 | Delivery | Independently downloaded ZIP and executable SHA-256, embedded source revision, runtime DLLs, model manifests and license |
 | Integration | PR merged with expected-head check; read back destination tree, version reference and WI-751 status |
 
@@ -74,3 +74,7 @@ Both source and provider native confirmations use the same two-worker permit poo
 ### Resource regression verification
 
 On the exact candidate run the native tests `cloud_snapshot_limit_only_applies_to_external_preparation` and `late_native_range_seeks_into_long_source`. The latter must produce the correct source samples from a late range in a 180-second local WAV. The source gate must limit parallel pre-consent hashing without affecting local rendering or exports. Build/runtime acceptance must refer to the new SHA, not an earlier green artifact.
+
+### Intended privacy boundary
+
+This edition removes proprietary GrepCut/Studio telemetry, remote Studio launch/transfer, vendor account middleware, original vendor staging and automatic vendor updates. It preserves local editing, exports, diagnostics, transcription, optional model downloads and direct cloud providers with explicit project/provider opt-in. It does not claim Windows/WebView2 OS-wide network silence, require a cryptographic renderer-origin receipt, or demand a redundant second native picker. User-confirmed external publication relies on the selected project's held native export bytes, not GrepCut servers.
