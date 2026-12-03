@@ -265,8 +265,10 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: OpenClipper-privacy-visual-proof
-          path: ui-screen.png
+          name: OpenClipper-Windows-visual-proof
+          path: |
+            ui-screen.png
+            ui-failure.png
           if-no-files-found: warn
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
