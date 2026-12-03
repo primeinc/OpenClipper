@@ -95,7 +95,7 @@ mod privacy_tests{
         assert_eq!(id.size,second.identity.size);assert_ne!(id,second.identity);
         let cancelled=std::sync::atomic::AtomicBool::new(true);
         assert!(super::snapshot_cancellable(second.identity.path.clone(),Some(&cancelled)).is_err());
-        let token=CancellationToken::new();
+        let token=tokio_util::sync::CancellationToken::new();
         token.cancel();
         assert!(super::snapshot_with_token(second.identity.path.clone(),&token).is_err());
         assert!(super::verify_current_identity(&second.identity,Some(&cancelled)).is_err());
