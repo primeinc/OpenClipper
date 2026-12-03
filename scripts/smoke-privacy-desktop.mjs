@@ -72,6 +72,7 @@ for (const stream of [app.stdout, app.stderr]) stream.on("data", chunk => {
   output = (output + chunk.toString()).slice(-20000);
 });
 let ws;
+let lastVisibleUiState = null;
 function running() {
   if (spawnError) throw spawnError;
   if (app.exitCode !== null || app.signalCode !== null) throw new Error("Packaged executable exited: " + app.exitCode + "/" + app.signalCode);
@@ -125,6 +126,7 @@ try {
   // be in the viewport and usable before we assert that Windows startup passed.
   const visibleUi=await poll("visible, interactive local clipper UI",async()=>{
     const state=await evaluate(targetUrl,"(function(){const root=document.getElementById('root');const shell=document.getElementById('open-clipper-boot-shell');const candidates=[...(root?.querySelectorAll('button,a,input,[role=button]')||[])];const visible=candidates.filter(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>8&&r.height>8&&s.display!=='none'&&s.visibility!=='hidden'&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth});return {overlay:!!shell,controls:visible.length,rootText:(root?.innerText||'').trim().length,viewport:[innerWidth,innerHeight],path:location.pathname}})()");
+    lastVisibleUiState = state;
     return !state.overlay&&state.controls>0&&state.rootText>35&&state.viewport[0]>=640&&state.viewport[1]>=400?state:false;
   },35000);
   console.log("PASS actual visible interactive desktop, no full-screen boot overlay",JSON.stringify(visibleUi));
@@ -387,6 +389,22 @@ try {
   await invoke("local_project_delete",{id,ownerId});
   await invoke("local_project_delete",{id:id2,ownerId});
 } catch (error) {
+  console.error("OPENCLIPPER_STARTUP_UI_STATE", JSON.stringify(lastVisibleUiState));
+  try {
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "Add-Type -AssemblyName System.Drawing",
+      "$bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds",
+      "$bmp=New-Object System.Drawing.Bitmap -ArgumentList $bounds.Width,$bounds.Height",
+      "$gfx=[System.Drawing.Graphics]::FromImage($bmp)",
+      "$gfx.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size)",
+      "$bmp.Save((Join-Path (Get-Location) 'ui-failure.png'),[System.Drawing.Imaging.ImageFormat]::Png)",
+    ].join("; ");
+    const capture = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", timeout: 15000 });
+    console.error("STARTUP_SCREEN_DIAG", capture.status, capture.stderr || "");
+  } catch (screenshotError) {
+    console.error("STARTUP_SCREEN_EXCEPTION", String(screenshotError));
+  }
   console.error(output);
   throw error;
 } finally {
