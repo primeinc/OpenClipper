@@ -1,7 +1,6 @@
 //! Explicit user navigation; no renderer opener permission or automatic launches.
 use std::sync::atomic::{AtomicU64,Ordering};
 use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt,MessageDialogButtons,MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 static LINK_EPOCH:AtomicU64=AtomicU64::new(0);

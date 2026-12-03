@@ -1,7 +1,6 @@
 //! Manual, session-scoped, signature-verified application updates.
 use serde::{Serialize, Deserialize};
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio_util::sync::CancellationToken;
 use url::Url;
