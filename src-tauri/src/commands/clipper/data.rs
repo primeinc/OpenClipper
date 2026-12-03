@@ -312,6 +312,7 @@ pub async fn copy_clipper_export_file(
 ) -> Result<(), String> {
     let source = clipper_export_file_path(&app, &project_id, &file_name)?;
     let private_root = app.path().app_local_data_dir().map_err(|e|e.to_string())?;
+    let roaming_private_root = app.path().app_data_dir().map_err(|e|e.to_string())?;
     let dialog_slot=crate::privacy::native_dialog_slots().acquire_owned().await
         .map_err(|_|"Native dialog unavailable".to_string())?;
     tokio::task::spawn_blocking(move || {
@@ -323,6 +324,7 @@ pub async fn copy_clipper_export_file(
         let mut input = options.open(&source).map_err(|e|e.to_string())?;
         let path = std::path::Path::new(&destination_path);
         let destination = crate::infra::local_path::checked_local_destination(path, &private_root)?;
+        let destination = crate::infra::local_path::checked_local_destination(&destination, &roaming_private_root)?;
         let message = format!("Copy this local export?\n\nProject: {}\nSource: {}\nDestination: {}\n\nAn existing destination will be replaced. Files in synchronized folders may be uploaded by other applications.",
             crate::privacy::dialog_field(&project_id,160),
             crate::privacy::dialog_field(&source.to_string_lossy(),1024),
@@ -334,6 +336,7 @@ pub async fn copy_clipper_export_file(
         drop(dialog_slot);
         // Revalidate after the native prompt, before opening the destination.
         let destination = crate::infra::local_path::checked_local_destination(&destination, &private_root)?;
+        let destination = crate::infra::local_path::checked_local_destination(&destination, &roaming_private_root)?;
         let mut output = fs::OpenOptions::new().write(true).create(true).truncate(true)
             .open(destination).map_err(|e|e.to_string())?;
         std::io::copy(&mut input,&mut output).map(|_|()).map_err(|e|e.to_string())
