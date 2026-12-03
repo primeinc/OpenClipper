@@ -199,7 +199,7 @@ try {
   assert.equal(platformPrivacy.appControlsPlatformTelemetry,false,"Do not advertise control of mandatory platform telemetry");
   console.log("PASS standard Tauri WebView2 environment; no claim of OS-level crash-reporting control");
   const db = await invoke("local_database_info");
-  assert.match(db.path, /com\.openclipper\.privacy[\\/]clipper\.sqlite3$/i);
+  assert.match(db.path, /com\.openclipper\.app[\\/]clipper\.sqlite3$/i);
   const id = randomUUID(), id2 = randomUUID();
   const ownerId = "open-clipper-local-workspace-v1";
   const now = new Date().toISOString();
