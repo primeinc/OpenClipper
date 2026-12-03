@@ -11,14 +11,35 @@ pub(super) fn scoped_source(app:&AppHandle,project:&str,source:&str)->Result<Pat
     let path=Path::new(source);
     if !path.is_absolute(){return Err("Choose an absolute local original source".into());}
     let path=crate::infra::local_path::checked_local_file(path)?.canonicalize().map_err(|e|e.to_string())?;
-    let private=app.path().app_local_data_dir().map_err(|e|e.to_string())?.canonicalize().map_err(|e|e.to_string())?;
-    if path.starts_with(&private){
-        let project_root=private.join("projects").join(project);
-        if !path.starts_with(project_root.join("data"))&&!path.starts_with(project_root.join("source")){return Err("Source belongs to another project or private application storage".into());}
-        if path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("transcribe-audio")||n=="clip-trimmed.mp4"){return Err("Select the original source, not renderer-prepared audio or video".into());}
+    // Original Open Clipper keeps its database/models in roaming app-data and
+    // projects in Documents. Neither path may become an unscoped cloud source.
+    let roaming = app.path().app_data_dir().map_err(|e|e.to_string())?;
+    if roaming.exists() && path.starts_with(roaming.canonicalize().map_err(|e|e.to_string())?) {
+        return Err("Private application storage is not a cloud media source".into());
+    }
+    let local = app.path().app_local_data_dir().map_err(|e|e.to_string())?;
+    if local.exists() && path.starts_with(local.canonicalize().map_err(|e|e.to_string())?) {
+        return Err("Private application storage is not a cloud media source".into());
+    }
+    let projects = crate::clipper::data::clipper_projects_root(app)?;
+    if projects.exists() {
+        ensure_project_file_scope(&path, &projects.canonicalize().map_err(|e|e.to_string())?, project)?;
+    }
+    if path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("transcribe-audio")||n=="clip-trimmed.mp4") {
+        return Err("Select the original source, not renderer-prepared audio or video".into());
     }
     Ok(path)
 }
+fn ensure_project_file_scope(path: &Path, projects: &Path, project: &str) -> Result<(), String> {
+    if path.starts_with(projects) {
+        let own = projects.join(project);
+        if !path.starts_with(own.join("data")) && !path.starts_with(own.join("source")) {
+            return Err("Source belongs to another project or private application storage".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_cancelled(cancelled:Option<&AtomicBool>)->Result<(),String>{
     if cancelled.is_some_and(|flag|flag.load(Ordering::Acquire)){Err("Cloud preparation cancelled".into())}else{Ok(())}
 }
@@ -78,6 +99,15 @@ pub(super) fn verify_current_identity(expected:&Identity,cancelled:Option<&Atomi
 }
 #[cfg(test)]
 mod privacy_tests{
+    #[test]
+    fn documents_project_sources_remain_project_scoped() {
+        let projects = std::path::Path::new("C:/Users/example/Documents/OpenClipper/projects");
+        let own = projects.join("own/source/camera.mp4");
+        let other = projects.join("other/source/camera.mp4");
+        assert!(super::ensure_project_file_scope(&own, projects, "own").is_ok());
+        assert!(super::ensure_project_file_scope(&other, projects, "own").is_err());
+        assert!(super::ensure_project_file_scope(&projects.join("own/data/clip-trimmed.mp4"), projects, "other").is_err());
+    }
     #[test]
     fn same_length_replacement_invalidates_native_identity(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("source.mp4");
