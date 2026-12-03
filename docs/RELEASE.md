@@ -10,7 +10,7 @@ This document describes how to prove and distribute a specific revision of the W
 | Frontend | Locked npm install, TypeScript, frontend tests, production build, module graph and CSP/vendor-boundary checks |
 | Windows | Locked Cargo resolution and unchanged Tauri manifest/lockfile; packaged desktop and MCP binaries; real native dialog and project/provider authorization tests |
 | Media | Real UI-driven rendering, independent picture identity/PTS check, local editing-package export |
-| Privacy | Denied default behavior, positive proxy control, project/provider separation, native source binding and file-picker authorization, cancellation and revocation |
+| Privacy | Denied default behavior, positive proxy control, project/provider separation, native source binding and trusted publication confirmation, cancellation and revocation |
 | Review | Code and security review completed against the exact accepted head; original six PR #2 security findings individually reconciled |
 | Delivery | Independently downloaded ZIP and executable SHA-256, embedded source revision, runtime DLLs, model manifests and license |
 | Integration | PR merged with expected-head check; read back destination tree, version reference and WI-751 status |
@@ -39,7 +39,7 @@ Windows run [46845488184](https://github.com/primeinc/OpenClipper/actions/runs/4
 
 - The recording deny proxy must first prove it observes a deliberate local test connection. Its absence of application/provider attempts then applies only to the observation window, not the whole OS. SmartScreen, WebView2 and Windows telemetry are independent.
 - `privacy_inflight_native_audio_cancellation` must start a real FFmpeg extraction, observe actual streamed PCM, set cancellation and require a cancellation error. A pre-cancelled test is not a substitute. This does not establish GPU cancellation time or live external transfer behavior.
-- Cross-project sources, same-sized file substitutions, revoked grants and forged native IPC must be rejected. Direct publication uses user-selected exact bytes, **not** an independently proven renderer-origin receipt.
+- Cross-project sources, same-sized file substitutions, revoked grants and forged native IPC must be rejected. Direct publication uses the selected project's native export path, held bytes and one native confirmation; it is **not** an independently proven renderer-origin receipt.
 - Windows is the supported verification target in this runbook; test the `cfg(not(windows))` snapshot implementation in a real production runtime before claiming Linux/macOS support.
 - No live OAuth publication, updater installation, signed installer, or deployment on the user's workstation is asserted by the CI results.
 

@@ -118,7 +118,7 @@ export function ClipperDirectPublish({ item, unavailable }: { item: ClipperExpor
         {!youtube && <Text fontSize="sm">The post will use your X account's visibility. Confirm before sending.</Text>}
         {uncertain && <label><input type="checkbox" checked={retryUncertain} disabled={locked} onChange={e => setRetryUncertain(e.target.checked)} /> I checked the provider; I explicitly accept the duplicate-publication risk of retrying.</label>}
         <HStack>
-          <Button size="sm" disabled={unavailable || locked || !valid || !grant?.enabled || !credential?.isKeyConfigured || published || (uncertain && !retryUncertain)} onClick={() => void publish()}>{published ? "Already published" : "Review and select file to publish"}</Button>
+          <Button size="sm" disabled={unavailable || locked || !valid || !grant?.enabled || !credential?.isKeyConfigured || published || (uncertain && !retryUncertain)} onClick={() => void publish()}>{published ? "Already published" : "Review and publish"}</Button>
           {publishing && <Button size="sm" onClick={() => void invoke("cancel_direct_publish", { exportId: item.id, provider }).catch(e => setNotice(String(e)))}>Cancel</Button>}
         </HStack>
         {progress && <Text fontSize="sm">{progress.phase}: {Math.round(progress.bytes / Math.max(1, progress.total) * 100)}%</Text>}

@@ -176,10 +176,6 @@ async fn x(c:&Context<'_>,i:&PublishInput,file:&mut tokio::fs::File,size:u64,pro
     let post=value["data"]["id"].as_str().filter(|v|valid_id(c.provider,v)).ok_or("Missing valid post ID")?;
     progress(size,"published");Ok(post.into())
 }
-fn verify_native_selection(expected:&std::path::Path,selected:&std::path::Path)->Result<bool,String>{
-    let actual=crate::infra::local_path::checked_local_file(selected)?.canonicalize().map_err(|e|e.to_string())?;
-    Ok(actual==expected)
-}
 #[tauri::command]
 pub async fn publish_direct_export(app:AppHandle,db:State<'_,LocalDb>,state:State<'_,PrivacyState>,input:PublishInput)->Result<ClipperExportPublishRecord,String>{
     validate_input(&input)?;
@@ -210,9 +206,9 @@ pub async fn publish_direct_export(app:AppHandle,db:State<'_,LocalDb>,state:Stat
         let token={let active=state.0.lock().await;available_key(&active,&input.provider)?};
         let privacy=if grant.remind{"\nThis sends the selected video, metadata, IP and access token directly to the provider. The provider may retain data or charge fees."}else{""};
         let retry_notice=uncertain_retry_notice(previous_pending);
-        let message=format!("Publish a user-selected local file to {}?\nProject: {}\nFile: {}\nBytes: {}\nSHA-256: {}\nTitle / post: {}\nDescription: {}\nVisibility: {}\nMade for kids: {}{}{}\n\nThe editor's export record is not proof of render provenance. Verify the actual file. After accepting, you must independently select this exact file in the native file picker.",
+        let message=format!("Publish the current local project export to {}?\nProject: {}\nFile: {}\nBytes: {}\nTitle / post: {}\nDescription: {}\nVisibility: {}\nMade for kids: {}{}{}\n\nConfirm the external transfer to this provider. No original GrepCut SaaS service is involved.",
             platform,super::dialog_field(&export.project_id,160),
-            super::dialog_field(&media.identity.path.to_string_lossy(),1024),size,media.identity.digest,
+            super::dialog_field(&media.identity.path.to_string_lossy(),1024),size,
             super::dialog_field(&input.title,280),super::dialog_field(&input.description,5000),
             input.privacy_status.as_deref().unwrap_or("Account visibility (X)"),input.made_for_kids.map(|v|v.to_string()).unwrap_or_else(||"Not applicable".into()),privacy,retry_notice);
         let dialog=app.clone();
@@ -222,22 +218,10 @@ pub async fn publish_direct_export(app:AppHandle,db:State<'_,LocalDb>,state:Stat
             dialog.dialog().message(message).title("Confirm publication").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
         }).await.map_err(|_|"Publication confirmation failed")?;
         if !accepted||cancel.is_cancelled()||get_permission(&db.database,&export.project_id,&input.provider).await?!=grant{return Err("Publication cancelled or permission changed".into());}
-        // A native file selection, not a renderer-supplied ID, authorizes the
-        // specific held bytes. No request or pending publication record exists
-        // before this succeeds. The picker never preselects the filename.
-        let expected=media.identity.path.clone();
-        let dialog=app.clone();
-        let picker_slot=super::native_dialog_slots().acquire_owned().await.map_err(|_|"Native dialog unavailable")?;
-        let chosen=tauri::async_runtime::spawn_blocking(move||{
-            let _picker_slot=picker_slot;
-            let mut picker=dialog.dialog().file().set_title("Select exact export to publish").add_filter("MP4 video",&["mp4"]);
-            if let Some(parent)=expected.parent(){picker=picker.set_directory(parent);}
-            let chosen=picker.blocking_pick_file().ok_or("Export selection cancelled")?.into_path().map_err(|e|e.to_string())?;
-            verify_native_selection(&expected,&chosen)
-        }).await.map_err(|e|e.to_string())??;
-        if !chosen||cancel.is_cancelled()||get_permission(&db.database,&export.project_id,&input.provider).await?!=grant{return Err("Publication cancelled, file differs, or permission changed".into());}
-        // The Windows held handle denies mutation/deletion. An anonymous
-        // non-Windows snapshot must be compared with the file actually selected.
+        // The native project export path and held file bytes identify the
+        // selected local export; one native publication confirmation is enough.
+        // No separate origin attestation or redundant file picker is required.
+        // Recheck the original file on platforms without a native held lock.
         #[cfg(not(windows))]
         {
             let expected=media.identity.clone();
@@ -281,15 +265,6 @@ pub async fn cancel_direct_publish(state:State<'_,PrivacyState>,export_id:String
 mod privacy_tests{
     use super::*;
     use std::{collections::VecDeque,sync::Mutex};
-    #[test]
-    fn selection_rejects_same_size_substitute(){
-        let dir=tempfile::tempdir().unwrap();
-        let a=dir.path().join("a.mp4");let b=dir.path().join("b.mp4");
-        std::fs::write(&a,b"same").unwrap();std::fs::write(&b,b"size").unwrap();
-        let expected=a.canonicalize().unwrap();
-        assert!(verify_native_selection(&expected,&a).unwrap());
-        assert!(!verify_native_selection(&expected,&b).unwrap());
-    }
     struct Mock{replies:Mutex<VecDeque<Reply>>,seen:Mutex<Vec<(String,String)>>}
     impl Transport for Mock{
         fn execute<'a>(&'a self,r:Request,_:&'a CancellationToken)->ReplyFuture<'a>{Box::pin(async move{
