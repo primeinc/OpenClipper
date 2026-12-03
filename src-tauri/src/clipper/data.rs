@@ -10,11 +10,13 @@ const CLIPPER_TRIM_METADATA_FILE: &str = "trim_metadata.json";
 const CLIPPER_EXPORTS_SUBDIR: &str = "exports";
 
 pub(crate) fn clipper_projects_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let local_data = app
+    // Preserve the existing Open Clipper projects under the user's Documents directory.
+    // Do not silently move or replace them with a new privacy-edition app-data tree.
+    let documents = app
         .path()
-        .app_local_data_dir()
-        .map_err(|error| format!("Cannot resolve local application data directory: {error}"))?;
-    secure_child(&local_data, "projects", true)
+        .document_dir()
+        .map_err(|error| format!("Cannot resolve Documents directory: {error}"))?;
+    Ok(documents.join("OpenClipper").join("projects"))
 }
 
 pub(crate) fn clipper_project_root(app: &AppHandle, project_id: &str) -> Result<PathBuf, String> {

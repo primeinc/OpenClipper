@@ -15,7 +15,7 @@ pub struct LocalDb {
 pub async fn initialize_database(app: &AppHandle) -> Result<LocalDb, DbErr> {
     let app_data = app
         .path()
-        .app_local_data_dir()
+        .app_data_dir()
         .map_err(|error| DbErr::Custom(error.to_string()))?;
     std::fs::create_dir_all(&app_data).map_err(|error| DbErr::Custom(error.to_string()))?;
     let path = app_data.join("clipper.sqlite3");
@@ -56,9 +56,9 @@ async fn connect_database(path: PathBuf, max_connections: u32) -> Result<LocalDb
 }
 
 pub fn default_database_path() -> Result<PathBuf, String> {
-    Ok(dirs::data_local_dir()
-        .ok_or("Cannot resolve local application data directory")?
-        .join("com.openclipper.privacy")
+    Ok(dirs::data_dir()
+        .ok_or("Cannot resolve roaming application data directory")?
+        .join("com.openclipper.app")
         .join("clipper.sqlite3"))
 }
 

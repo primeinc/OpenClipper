@@ -200,6 +200,8 @@ try {
   console.log("PASS standard Tauri WebView2 environment; no claim of OS-level crash-reporting control");
   const db = await invoke("local_database_info");
   assert.match(db.path, /com\.openclipper\.app[\\/]clipper\.sqlite3$/i);
+  assert.equal(resolve(db.path).toLowerCase(), join(process.env.APPDATA, "com.openclipper.app", "clipper.sqlite3").toLowerCase(),
+    "Existing Open Clipper SQLite must remain in the original roaming profile");
   const id = randomUUID(), id2 = randomUUID();
   const ownerId = "open-clipper-local-workspace-v1";
   const now = new Date().toISOString();
