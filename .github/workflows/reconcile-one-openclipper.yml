@@ -87,6 +87,10 @@ jobs:
           report_src = report_src.replace('  encoder?: VideoEncoderConfig;', '  encoder?: VideoEncoderConfig;\n  codecPreferences?: { decode: ClipperCodecAcceleration; requestedEncode: ClipperCodecAcceleration; selectedEncode: ClipperCodecAcceleration };')
           assert 'codecPreferences?:' in report_src
           report.write_text(report_src)
+          verifier = Path('scripts/verify-privacy-boundaries.mjs')
+          verifier_text = verifier.read_text().replace('com.openclipper.privacy', 'com.openclipper.app')
+          assert 'com.openclipper.privacy' not in verifier_text
+          verifier.write_text(verifier_text)
           readme = Path('README.md')
           s = readme.read_text()
           s = s.replace('# Open Clipper Privacy', '# Open Clipper', 1)
@@ -98,7 +102,7 @@ jobs:
           assert 'ExportFrameStreams::default()' in bootstrap.read_text()
           assert 'api.grepcut.com' not in cfgpath.read_text()
           PY
-          git add README.md package.json src-tauri/tauri.conf.json src-tauri/src/app/bootstrap.rs src/features/clipper/shared/render-failure-report.util.ts
+          git add README.md package.json src-tauri/tauri.conf.json src-tauri/src/app/bootstrap.rs src/features/clipper/shared/render-failure-report.util.ts scripts/verify-privacy-boundaries.mjs
           test -z "$(git ls-files -u)"
           test -z "$(git ls-files -u)"
       - name: Regenerate lockfile with master security versions
