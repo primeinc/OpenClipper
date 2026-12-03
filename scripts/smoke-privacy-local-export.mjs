@@ -81,7 +81,8 @@ export async function verifyDesktopExport({ evaluate, poll, directory, nativeDia
     try {
       await reject("publish_direct_export",{input:{...publish,provider:"x-publish",privacyStatus:null,madeForKids:null}},/enable|privacy/i);
       await nativeDialog("publish_direct_export",{input:publish},"Confirm publication","Cancel");
-      await nativeDialog("publish_direct_export",{input:publish},"Confirm publication","OK",{title:"Select exact export to publish",choice:"Cancel"});
+      // The original GrepCut file-picker ceremony was intentionally removed.
+      // A cancelled native publication confirmation must not create a receipt or egress.
       const receipts=await invoke("clipper_export_publishes_list",{exportId:record.id});
       assert.deepEqual(receipts,[],"Cancelled publication created a receipt");
       await invoke("set_project_privacy",{...grant,enabled:false});
