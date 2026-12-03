@@ -58,3 +58,7 @@ Cancellation coverage includes additional native tests of vocals preprocessing a
 ### Exact cancellation and staged-file proof
 
 Inspect the current native tests for observed session-cache contention, cancellable STFT/iSTFT host loops, and safe replacement of an existing vocals file using a job-owned `tempfile::NamedTempFile` (locked version 3.27.0). The system removes raw full-mix `native.wav` after successful vocals isolation and retains only the selected derived file during any authorized cloud permit. The final cancellation check precedes the atomic file replacement; an individual ONNX inference call remains opaque. CI success on an earlier SHA does not validate these new paths.
+
+### Additional negative acceptance controls
+
+Native cloud IPC must reject a forged `endSec` whose interval exceeds ten minutes, and FFmpeg must reject an end timestamp exceeding the actual source duration without generating padding files. The vocals-model SHA verifier must check revocation while hashing, not only after hashing. An idle promoted permit must be removed by its scheduled 7200-second expiration task, not solely by a future command. These controls are distinct from checks proving that explicit cancellation and revocation work when a client is present.

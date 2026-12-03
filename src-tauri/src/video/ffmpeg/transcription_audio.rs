@@ -75,11 +75,20 @@ impl Range<'_> {
 pub(crate) fn extract(file:File,name:Option<&str>,start:f64,end:f64,output:&Path,cancelled:Option<&AtomicBool>)->Result<(),String>{
     check_cancelled(cancelled)?;
     let count=((end-start)*f64::from(RATE)).round();
-    if !start.is_finite()||!end.is_finite()||start<0.0||count<1.0||count>f64::from((u32::MAX-64)/2){return Err("Invalid transcription range".into());}
+    if !start.is_finite()||!end.is_finite()||start<0.0||count<1.0||count>f64::from(RATE*3600){return Err("Invalid transcription range".into());}
     super::frames::ensure_ffmpeg_init()?;
     let mut input=super::local_input_file(file,name).map_err(|e|e.to_string())?;
     let stream=input.streams().best(Type::Audio).ok_or("No audio track")?;
     let index=stream.index();let tb=stream.time_base();
+    let duration=input.duration();
+    let source_duration=if duration>0 && duration!=ffmpeg::ffi::AV_NOPTS_VALUE {
+        Some(duration as f64/1_000_000.0)
+    }else if stream.duration()>0 {
+        let seconds_per_tick:f64=tb.into();
+        Some(stream.duration() as f64*seconds_per_tick)
+    }else{None};
+    let source_duration=source_duration.ok_or("Cannot verify original source duration for native transcription")?;
+    if !source_duration.is_finite()||end>source_duration+0.02{return Err("Transcription range exceeds original source duration".into());}
     let decoder=codec::context::Context::from_parameters(stream.parameters()).and_then(|c|c.decoder().audio()).map_err(|e|e.to_string())?;
     let first=unsafe{(*input.as_ptr()).start_time};
     let origin=if first==ffmpeg::ffi::AV_NOPTS_VALUE{0.0}else{first as f64/1_000_000.0};
@@ -178,6 +187,25 @@ mod privacy_tests{
         let result=worker.join().unwrap();
         assert!(streamed&&was_running,"Extraction never reached in-flight cancellation: {result:?}");
         assert!(result.unwrap_err().contains("cancelled"),"Running extraction ignored cancellation");
+    }
+
+    #[test]
+    fn privacy_extraction_rejects_unbounded_and_nonexistent_intervals_before_output() {
+        let dir=tempfile::tempdir().unwrap();
+        let source=dir.path().join("short.wav");
+        let output=dir.path().join("unwanted.wav");
+        let mut writer=hound::WavWriter::create(&source,hound::WavSpec {
+            channels:1,sample_rate:16_000,bits_per_sample:16,sample_format:hound::SampleFormat::Int
+        }).unwrap();
+        for _ in 0..16_000 { writer.write_sample(0i16).unwrap(); }
+        writer.finalize().unwrap();
+        let call=|start,end|super::extract(std::fs::File::open(&source).unwrap(),Some("short.wav"),start,end,&output,None);
+        assert!(call(0.0,4000.0).unwrap_err().contains("Invalid transcription range"));
+        assert!(!output.exists());
+        assert!(call(0.0,120.0).unwrap_err().contains("source duration"));
+        assert!(!output.exists());
+        assert!(call(f64::NAN,1.0).is_err());
+        assert!(!output.exists());
     }
 
 }

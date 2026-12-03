@@ -1,7 +1,7 @@
 //! UVR-MDX-NET-Voc_FT (ONNX) — isolate vocals before ASR.
 //! Host STFT → ORT spectrogram core → iSTFT (UVR / audio-separator convention).
 
-use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file};
+use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file_cancellable};
 use crate::privacy::begin_model_download;
 use crate::infra::ort_runtime::ensure_ort_loaded;
 use crate::transcription::types::TranscriptionError;
@@ -542,7 +542,7 @@ fn get_or_create_session_observed(
         None => true,
     };
     if needs_rebuild {
-        verify_model_file(onnx_path, &format!("{MODEL_CDN_PREFIX}/{ONNX_FILE}"))?;
+        verify_model_file_cancellable(onnx_path, &format!("{MODEL_CDN_PREFIX}/{ONNX_FILE}"), cancelled)?;
         check_cancelled(cancelled)?;
         // ORT session creation is one opaque native call. We cannot interrupt
         // that call, but cancellation prevents installation and inference after it.

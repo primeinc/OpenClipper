@@ -2,8 +2,9 @@
 //! fetch, remote manifest refresh, or unchecked fallback.
 use serde::Deserialize;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use tauri::AppHandle;
-use crate::infra::model_download::{download_url_to_file, sha256_file};
+use crate::infra::model_download::{download_url_to_file, sha256_file_cancellable};
 use crate::privacy::{ModelDownloadPermit, require_model_downloads};
 
 const CDN_BASE: &str = "https://models.openclipper.grepcut.com/v1";
@@ -23,9 +24,13 @@ fn expected_model(remote_path: &str) -> Result<ModelManifestFile, String> {
 }
 
 pub fn verify_model_file(local: &Path, remote_path: &str) -> Result<(), String> {
+    verify_model_file_cancellable(local, remote_path, None)
+}
+
+pub fn verify_model_file_cancellable(local: &Path, remote_path: &str, cancelled: Option<&AtomicBool>) -> Result<(), String> {
     let expected = expected_model(remote_path)?;
     if !local.is_file() || local.metadata().map_err(|e| e.to_string())?.len() != expected.size
-        || !sha256_file(local)?.eq_ignore_ascii_case(&expected.sha256) {
+        || !sha256_file_cancellable(local, cancelled)?.eq_ignore_ascii_case(&expected.sha256) {
         return Err(format!("Model file {} does not match the release manifest; reinstall in Settings.", expected.path));
     }
     Ok(())

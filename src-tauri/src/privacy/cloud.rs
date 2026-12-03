@@ -229,6 +229,7 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     let provider=preparation.provider.clone();
     let purpose=preparation.purpose.clone();
     let permission=preparation.permission.clone();
+    let expiry_app=app.clone();
     let (audio_url, key_url) = endpoints(&provider)?;
     let (destination, payload) = match purpose.as_str() {
         "transcription" => (audio_url, "Selected project audio, model choice, API key and request metadata"),
@@ -246,6 +247,13 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     let (audio,identity)=match purpose.as_str(){
         "transcription"=>{
             let source=source.ok_or("Select an original source for native preparation")?;
+            // An IPC caller can forge start/end. Reject unrealistic or
+            // extremely memory-intensive intervals before hashing or decoding.
+            let requested=source.end_sec-source.start_sec;
+            if !source.start_sec.is_finite()||!source.end_sec.is_finite()||
+                source.start_sec<0.0||requested<=0.0||requested>600.0 {
+                return Err("Cloud transcription range must be 10 minutes or less".into());
+            }
             let source_app=app.clone();let source_project=project_id.clone();let path=source.path.clone();
             let cancelled=preparation.cancelled.clone();
             let media=tauri::async_runtime::spawn_blocking(move||{
@@ -313,6 +321,18 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     let token = register_operation(db, &mut active, project_id, provider, purpose, permission, audio, token.to_owned()).await?;
     active.preparations.remove(&token);
     if let Some(identity)=identity{active.cloud_sources.insert(source_key,identity);}
+    // Expiry must release private audio even if the renderer dies without
+    // issuing another command. At most 128 live permits are allowed.
+    let expiration_token=token.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(7200)).await;
+        use tauri::Manager;
+        let state=expiry_app.state::<PrivacyState>();
+        let mut guard=state.0.lock().await;
+        let expired=guard.cloud.get(&expiration_token)
+            .is_some_and(|op|op.expires<=Instant::now());
+        if expired{guard.cancel_cloud(&expiration_token);}
+    });
     Ok(OperationGrant {token,chunk_count})
 }
 
@@ -346,8 +366,12 @@ pub async fn finish_cloud_operation(state: State<'_, PrivacyState>, token: Strin
 async fn acquire(
     db: &DatabaseConnection, active: &mut ActivePermissions, token: &str, purpose: &str,
 ) -> Result<(Operation, String), String> {
+    if active.cloud.get(token).is_some_and(|op|op.expires<=Instant::now()) {
+        active.cancel_cloud(token);
+        return Err("Cloud operation expired".into());
+    }
     let op = active.cloud.get(token).cloned().ok_or("Cloud operation is not authorized")?;
-    if op.purpose != purpose || op.cancel.is_cancelled() || op.expires <= Instant::now() ||
+    if op.purpose != purpose || op.cancel.is_cancelled() ||
         get_permission(db, &op.project_id, &op.provider).await? != op.permission {
         return Err("Cloud operation is not authorized or permission changed".into());
     }
@@ -469,6 +493,15 @@ mod tests {
         assert!(claim_preparation(&mut active,&revoke_token).is_err());
         assert!(op.cancel.is_cancelled());
         assert!(acquire(&db.database, &mut active, &token, "credential-test").await.is_err());
+        // Expiration is not merely a denial. It releases the stored permit.
+        // The background task does the same without requiring another command.
+        let enabled=ProjectPermission {enabled:true,remind:true,revision:"r2".into()};
+        RecordRepository::put(&db.database,super::super::NAMESPACE.into(),"p1:groq".into(),Some("p1".into()),serde_json::to_value(&enabled).unwrap()).await.unwrap();
+        let expired_token=register_operation(&db.database,&mut active,"p1".into(),"groq".into(),"credential-test".into(),enabled,None,uuid::Uuid::new_v4().to_string()).await.unwrap();
+        active.cloud.get_mut(&expired_token).unwrap().expires=Instant::now()-Duration::from_secs(1);
+        assert!(acquire(&db.database,&mut active,&expired_token,"credential-test").await.is_err());
+        assert!(!active.cloud.contains_key(&expired_token),"Expired private audio permit remains retained");
+
         db.database.close().await.unwrap();
         let _ = std::fs::remove_file(path);
     }
