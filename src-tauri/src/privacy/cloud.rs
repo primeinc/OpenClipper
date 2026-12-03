@@ -332,11 +332,13 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
             let source_app=app.clone();let source_project=project_id.clone();let path=source.path.clone();
             let cancelled=preparation.cancelled.clone();
             let media_result=tauri::async_runtime::spawn_blocking(move||{
+                // Worker owns this slot until hashing actually returns, even
+                // if an interrupted async caller stops awaiting its result.
+                let _snapshot_slot=snapshot_slot;
                 let path=super::media_source::scoped_source(&source_app,&source_project,&path)?;
                 validate_cloud_source_size(&path)?;
                 super::media_source::snapshot_cancellable(path,Some(&cancelled))
             }).await.map_err(|e|e.to_string());
-            drop(snapshot_slot);
             let media=media_result??;
             preparation.check()?;
             let identity=media.identity.clone();
@@ -376,6 +378,9 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
             let prep_app=app.clone();
             let cancelled=preparation.cancelled.clone();
             let audio_result=tauri::async_runtime::spawn_blocking(move||{
+                // Keep heavyweight model capacity while the blocking worker
+                // runs, not merely while an async future awaits it.
+                let _isolation_slot=isolation_slot;
                 super::media_source::check_cancelled(Some(&cancelled))?;
                 // An anonymous copy is not a lock on the original path. Check
                 // the selected path immediately after source consent.
@@ -398,7 +403,6 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
                 super::media_source::check_cancelled(Some(&cancelled))?;
                 CloudAudio::open_native(&selected,Some(dir))
             }).await.map_err(|e|e.to_string());
-            drop(isolation_slot);
             let audio=audio_result??;
             (Some(audio),Some(identity))
         }
