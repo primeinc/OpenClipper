@@ -66,3 +66,7 @@ Native cloud IPC must reject a forged `endSec` whose interval exceeds ten minute
 ### Enforced resource ceilings and unattended preparation cleanup
 
 Native source range validation is conditional: unisolated cloud transcription permits at most ten minutes, while optional in-memory vocals isolation permits at most thirty seconds and only one isolator can hold heavyweight inference buffers at once. A first-operation-owned periodic sweeper (30-second cadence) cleans expired preparation reservations and promoted audio without creating a separate timer for every permit. Each native approval is awaited for at most five minutes; a timed-out consent cannot keep the source snapshot or prepared audio alive in the caller. The operating-system dialog may remain displayed separately; never treat such an orphaned dialog as a valid later consent.
+
+### Windows native-dialog resource invariant
+
+Both source and provider native confirmations use the same two-worker permit pool. A timed-out join handle does **not** release the permit; the blocking dialog thread owns it until the underlying Windows dialog exits. Subsequent consent attempts wait with cancellation checks and a bounded queue timeout, then fail closed rather than creating additional orphan windows. The regression `privacy_abandoned_native_dialog_slots_remain_bounded` checks permit exhaustion and release independent of desktop UI timing.

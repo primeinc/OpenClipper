@@ -16,6 +16,7 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 16_000;
 const CHUNK_SAMPLES: u32 = SAMPLE_RATE * 300;
 static ISOLATION_SLOT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+static DIALOG_WORKERS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 // Native owns the authorized file handle, sample boundaries and upload bytes.
 // The renderer cannot substitute a path or an arbitrary payload after consent.
@@ -143,6 +144,25 @@ fn ensure_expiry_sweeper(app: &AppHandle, state: &PrivacyState) {
                 });
             }
         });
+    }
+}
+
+// The semaphore permit is held INSIDE the blocking worker. Timing out the
+// async caller does not release capacity until the actual native dialog closes.
+// This prevents an attacker from accumulating detached Windows dialogs.
+async fn acquire_dialog_worker(preparation: &Preparation) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    let slots=DIALOG_WORKERS.get_or_init(||Arc::new(tokio::sync::Semaphore::new(2))).clone();
+    let deadline=Instant::now()+Duration::from_secs(300);
+    loop {
+        preparation.check()?;
+        if Instant::now()>=deadline {return Err("Too many unanswered native confirmations".into());}
+        match slots.clone().try_acquire_owned() {
+            Ok(permit)=>return Ok(permit),
+            Err(tokio::sync::TryAcquireError::NoPermits)=>{
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            },
+            Err(_)=>return Err("Native dialog capacity unavailable".into()),
+        }
     }
 }
 
@@ -306,10 +326,14 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
             if !approved{
                 let message=format!("Authorize this exact original source for cloud transcription?\n\nProject: {}\nProvider: {}\nLocal file: {}\nSHA-256: {}\n\nSelected audio ranges from this file may be uploaded under this project's provider grant. A different path or changed bytes requires new source approval even if reminders are off. Verify the original file before accepting.",project_id,provider,super::dialog_field(&identity.path.to_string_lossy(),1024),identity.digest);
                 let dialog=app.clone();
-                // Stop holding an anonymous source snapshot if the user leaves
-                // a native dialog unanswered, even when the renderer disappears.
+                let worker_permit=acquire_dialog_worker(preparation).await?;
+                // Stop retaining source bytes on timeout. The background dialog
+                // may outlive its caller, but keeps worker capacity until closed.
                 let accepted=tokio::time::timeout(Duration::from_secs(300),
-                    tauri::async_runtime::spawn_blocking(move||dialog.dialog().message(message).title("Approve cloud source").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show())
+                    tauri::async_runtime::spawn_blocking(move||{
+                        let _worker_permit=worker_permit;
+                        dialog.dialog().message(message).title("Approve cloud source").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
+                    })
                 ).await.map_err(|_|"Source confirmation timed out")?.map_err(|_|"Source confirmation failed")?;
                 if !accepted{return Err("Cloud source approval cancelled".into());}
             }
@@ -370,8 +394,10 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     // No request, including a credential test, may run without a native permit.
     if permission.remind {
         let message = format!("{payload} from project {project_id} will be sent to {destination}.{audio_detail}{routing} The provider may retain data and charge for usage under its own terms. Continue?");
+        let worker_permit=acquire_dialog_worker(preparation).await?;
         let accepted = tokio::time::timeout(Duration::from_secs(300),
             tauri::async_runtime::spawn_blocking(move || {
+                let _worker_permit=worker_permit;
                 app.dialog().message(message).title("Confirm cloud access")
                     .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
             })
@@ -579,6 +605,23 @@ mod tests {
         assert!(source.read_chunk(0,&cancel).is_err());
         drop(source); std::fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn privacy_abandoned_native_dialog_slots_remain_bounded() {
+        let prep=Preparation {
+            project_id:"p".into(),provider:"groq".into(),purpose:"transcription".into(),
+            cancelled:Arc::new(AtomicBool::new(false)),permission:ProjectPermission {
+                enabled:true,remind:true,revision:"r1".into()
+            },credential_revision:0,expires:Instant::now()+Duration::from_secs(300),claimed:false
+        };
+        let first=acquire_dialog_worker(&prep).await.unwrap();
+        let second=acquire_dialog_worker(&prep).await.unwrap();
+        let slots=DIALOG_WORKERS.get().unwrap();
+        assert_eq!(slots.available_permits(),0,"Worker permits leaked before native dialog closed");
+        drop(first);
+        drop(second);
+        assert_eq!(slots.available_permits(),2);
+    }
+
     #[test]
     fn privacy_source_ranges_bound_memory_by_isolation_mode() {
         let mut source=CloudSource{path:"fixture.wav".into(),start_sec:0.0,end_sec:600.0,isolate_vocals:false};
