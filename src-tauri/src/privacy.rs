@@ -19,6 +19,16 @@ static NATIVE_DIALOG_SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::ne
 pub(crate) fn native_dialog_slots() -> Arc<tokio::sync::Semaphore> {
     NATIVE_DIALOG_SLOTS.get_or_init(||Arc::new(tokio::sync::Semaphore::new(2))).clone()
 }
+// One reusable confirmation path. The blocking worker owns the permit until
+// the actual native dialog closes, including if its caller goes away.
+pub(crate) async fn native_confirm(app:AppHandle,title:&'static str,message:String)->Result<bool,String>{
+    let permit=native_dialog_slots().acquire_owned().await.map_err(|_|"Native dialog unavailable".to_string())?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _permit=permit;
+        app.dialog().message(message).title(title).kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel).blocking_show()
+    }).await.map_err(|_|"Native confirmation failed".to_string())
+}
 #[derive(Clone, Copy)]
 pub struct ModelDownloadPermit(u64);
 
@@ -31,11 +41,7 @@ pub fn get_model_downloads_allowed() -> bool {
 pub async fn set_model_downloads_allowed(app: AppHandle, allowed: bool) -> Result<(), String> {
     let previous = MODEL_DOWNLOAD_EPOCH.load(Ordering::Acquire);
     if allowed {
-        let accepted = tauri::async_runtime::spawn_blocking(move || {
-            app.dialog().message("Allow explicit public model downloads for this session? The model CDN receives your IP address and requested model filename. No project media is uploaded. You can disable downloads in Settings.")
-                .title("Model download privacy").kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancel).blocking_show()
-        }).await.map_err(|_| "Privacy confirmation failed".to_string())?;
+        let accepted=native_confirm(app,"Model download privacy","Allow explicit public model downloads for this session? The model CDN receives your IP address and requested model filename. No project media is uploaded. You can disable downloads in Settings.".into()).await?;
         if !accepted { return Err("Model download permission cancelled".into()); }
         let next = if previous % 2 == 1 { previous + 2 } else { previous + 1 };
         MODEL_DOWNLOAD_EPOCH.compare_exchange(previous, next, Ordering::AcqRel, Ordering::Acquire)
@@ -261,10 +267,7 @@ pub async fn set_project_privacy(
         };
         let action = if previous.enabled { "Stop reminding before each operation with this provider" } else { "Enable optional access" };
         let message = format!("{action}?\n\nProject: \"{name}\" ({project_id})\n\n{description}\n\nYou can revoke access in Project privacy.");
-        let accepted = tauri::async_runtime::spawn_blocking(move || {
-            app.dialog().message(message).title("Project privacy")
-                .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
-        }).await.map_err(|_| "Privacy confirmation failed".to_string())?;
+        let accepted=native_confirm(app,"Project privacy",message).await?;
         if !accepted { return Err("Privacy change cancelled".into()); }
     }
     let mut active = state.0.lock().await;
@@ -297,11 +300,7 @@ pub async fn authorize_youtube(app: &AppHandle, project_id: &str, cancelled: &Ar
     }
     if permission.remind {
         let app = app.clone();
-        let accepted = tauri::async_runtime::spawn_blocking(move || {
-            app.dialog().message("This import connects to YouTube / Google video servers and sends the requested video ID, your IP address and normal request metadata. Video data is downloaded to your device. Continue?")
-                .title("YouTube privacy confirmation").kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancel).blocking_show()
-        }).await.map_err(|e| e.to_string())?;
+        let accepted=native_confirm(app,"YouTube privacy confirmation","This import connects to YouTube / Google video servers and sends the requested video ID, your IP address and normal request metadata. Video data is downloaded to your device. Continue?".into()).await?;
         if !accepted { return Err("YouTube import cancelled.".into()); }
     }
     let mut active = state.0.lock().await;

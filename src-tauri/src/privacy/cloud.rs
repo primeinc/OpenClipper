@@ -253,9 +253,7 @@ pub async fn set_cloud_key(app:AppHandle,state: State<'_, PrivacyState>, provide
     let previous_revision = *state.0.lock().await.credential_revisions.get(&provider).unwrap_or(&0);
     if remember {
         let message=format!("Remember the {provider} credential in Windows Credential Manager for your current Windows user on this device? Other programs running as this user may be able to access the vault. This does not enable any project's cloud access.");
-        let accepted=tauri::async_runtime::spawn_blocking(move||app.dialog().message(message)
-            .title("Remember provider credential").kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;
+        let accepted=super::native_confirm(app,"Remember provider credential",message).await?;
         if !accepted{return Err("Credential persistence cancelled".into());}
     }
     let mut active = state.0.lock().await;

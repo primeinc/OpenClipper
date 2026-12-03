@@ -86,9 +86,7 @@ pub async fn set_private_update_source(app: AppHandle, state: State<'_,PrivateUp
         let fingerprint = signing_key_fingerprint(&config.public_key)?;
         let message=format!("Allow manual update checks for this session? The configured server receives normal connection metadata, including your IP address and app version/target if encoded in the endpoint. No project data is sent.\n\nManifest: {}\nArtifact origin: {}\nSigning key SHA-256 (decoded public-key file):\n{}\n\nCompare this fingerprint independently with the publisher. Only packages verified with this key can be installed.",
             crate::privacy::dialog_field(&config.endpoint, 512), crate::privacy::dialog_field(&config.artifact_origin, 256), fingerprint);
-        let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
-            .title("Enable signed updates").kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_| "Confirmation failed".to_string())?;
+        let accepted=crate::privacy::native_confirm(app,"Enable signed updates",message).await?;
         if !accepted {return Err("Update access cancelled".into());}
     }
     let mut inner=state.0.lock().await;
@@ -153,9 +151,7 @@ pub async fn install_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)->R
     };
     let message=format!("Download and install version {} from {}?\n\nSigning key SHA-256 (decoded public-key file):\n{}\n\nCompare this fingerprint independently with the publisher. Only a package verified with this key will be installed. The application may close.", crate::privacy::dialog_field(&update.version, 120),crate::privacy::dialog_field(update.download_url.as_str(), 512),fingerprint);
     let result: Result<Vec<u8>, String>=async{
-        let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
-            .title("Install signed update").kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;
+        let accepted=crate::privacy::native_confirm(app,"Install signed update",message).await?;
         if !accepted{return Err("Installation cancelled".into());}
         tokio::select!{
             biased;
