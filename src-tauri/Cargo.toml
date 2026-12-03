@@ -8,6 +8,9 @@ edition = "2021"
 rust-version = "1.91"
 default-run = "open-clipper"
 
+[lints.rust]
+warnings = "deny"
+
 [lib]
 name = "tauri_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

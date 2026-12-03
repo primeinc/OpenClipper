@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { CLIPPER_CODEC_ACCELERATIONS } from "../settings/settings.util";
 import { CLIPPER_BRANDING_KINDS } from "../settings/branding-settings.util";
 import { CLIPPER_PARTS_OVERLAY_PRESETS, CLIPPER_PARTS_OVERLAY_SIZES } from "../settings/parts-overlay-settings.util";
 import type { ClipperSmartCropBlob } from "../shared/smart-crop.util";
@@ -22,6 +23,8 @@ const clipperSettingsSchema = z
         enabledFormatIds: z.array(z.string()),
         quality: z.enum(["draft", "standard", "high"]),
         resolutionCap: z.enum(["source", "1080p", "720p"]),
+        decodeAcceleration: z.enum(CLIPPER_CODEC_ACCELERATIONS),
+        encodeAcceleration: z.enum(CLIPPER_CODEC_ACCELERATIONS),
         filenameTemplate: z.string(),
         skipExisting: z.boolean(),
       })
@@ -143,7 +146,10 @@ export function parseClipperExportManifestRaw(raw: unknown): {
   };
 }
 
+// Earlier ranges may lack valid composition timing or omit reordered frames.
+// Rebuild from the original source instead of reusing those derived files.
 export const clipperTrimMetadataSchema = z.object({
+  packetCopyVersion: z.number().refine((version) => version === 3),
   clipStart: z.number(),
   clipEnd: z.number(),
 });

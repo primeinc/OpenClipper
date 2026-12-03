@@ -21,6 +21,12 @@ import {
   type ClipperPartsOverlaySettings,
 } from "./parts-overlay-settings.util";
 
+export const CLIPPER_CODEC_ACCELERATIONS = ["no-preference", "prefer-hardware", "prefer-software"] as const;
+export type ClipperCodecAcceleration = (typeof CLIPPER_CODEC_ACCELERATIONS)[number];
+export function isClipperCodecAcceleration(value: unknown): value is ClipperCodecAcceleration {
+  return CLIPPER_CODEC_ACCELERATIONS.some((mode) => mode === value);
+}
+
 export type ClipperQualityPreset = "draft" | "standard" | "high";
 export type ClipperResolutionCap = "source" | "1080p" | "720p";
 export type ClipperCaptionPosition = "top" | "center" | "bottom";
@@ -59,6 +65,8 @@ export interface ClipperFormatSettings {
   enabledFormatIds: string[];
   quality: ClipperQualityPreset;
   resolutionCap: ClipperResolutionCap;
+  decodeAcceleration: ClipperCodecAcceleration;
+  encodeAcceleration: ClipperCodecAcceleration;
   /** May reference {name} and {platform}. */
   filenameTemplate: string;
   /** Render queue leaves out formats already exported from identical render inputs. */
@@ -125,6 +133,8 @@ export const DEFAULT_CLIPPER_SETTINGS: ClipperSettings = {
     enabledFormatIds: ["vertical-short", "vertical-reels", "instagram-portrait"],
     quality: "standard",
     resolutionCap: "source",
+    decodeAcceleration: "no-preference",
+    encodeAcceleration: "no-preference",
     filenameTemplate: "{name}-clip-{clip}-{platform}",
     skipExisting: true,
   },
@@ -206,6 +216,12 @@ export function mergeClipperSettings(
             ? mergedFormats.enabledFormatIds
             : base.formats.enabledFormatIds,
         ),
+        decodeAcceleration: isClipperCodecAcceleration(mergedFormats.decodeAcceleration)
+          ? mergedFormats.decodeAcceleration
+          : base.formats.decodeAcceleration,
+        encodeAcceleration: isClipperCodecAcceleration(mergedFormats.encodeAcceleration)
+          ? mergedFormats.encodeAcceleration
+          : base.formats.encodeAcceleration,
         skipExisting:
           typeof mergedFormats.skipExisting === "boolean"
             ? mergedFormats.skipExisting

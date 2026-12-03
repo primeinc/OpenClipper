@@ -87,6 +87,7 @@ async function renderFormatToResult(
       formatDef.id,
       input.clipIndex,
       exportedAt,
+      exportId,
     );
     sink = await createClipperExportSink(input.projectId, fileName);
 
@@ -226,10 +227,10 @@ async function renderClipJob(
     formats.map(async (formatDef): Promise<ClipperFormatResult> => {
       const progressKey = renderProgressKey(input.clipIndex, formatDef.id);
       const endFormat = clipperTimer(`pipeline[${runId}]: render ${formatDef.id}`);
-      const result = await renderFormatToResult(
+      const render = (context: ClipperFrameContext) => renderFormatToResult(
         rangeFile,
         formatDef,
-        frameContext,
+        context,
         clipWindow,
         clip,
         envelope,
@@ -241,6 +242,26 @@ async function renderClipJob(
         },
         previewUrls,
       );
+      let result: ClipperFormatResult;
+      try {
+        result = await render(frameContext);
+      } catch (error) {
+        // The original attempt has already cancelled its muxer and removed
+        // its partial sink. Retry once only when automatic decoding selected
+        // an unreliable decoder. Explicit codec settings remain explicit.
+        if (isTauri() || !(error instanceof Error) || error.name !== "FrameTimelineError"
+          || frameContext.settings.formats.decodeAcceleration !== "no-preference"
+          || options.signal.aborted) throw error;
+        reporter.stage("rendering", "Retrying export with software decoding…");
+        reporter.renderProgress(progressKey, 0);
+        result = await render({
+          ...frameContext,
+          settings: {
+            ...frameContext.settings,
+            formats: { ...frameContext.settings.formats, decodeAcceleration: "prefer-software" },
+          },
+        });
+      }
       endFormat();
       return result;
     }),

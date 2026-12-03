@@ -52,14 +52,17 @@ impl DecodeSession {
                 if received.is_err() {
                     break;
                 }
+                let timestamp = self.clock.timestamp(&decoded, meta.time_base_sec)
+                    .map_err(|error| NativeVisionError::new("decode_failed", error, true))?;
                 if process_decoded_frame(
                     &mut self.state,
                     meta,
                     &decoded,
+                    timestamp,
                     setup,
                     &cancelled,
                     progress,
-                )? {
+                )? && (!self.clock.requires_full_decode() || cancelled.load(Ordering::Relaxed)) {
                     reached_end = true;
                     break 'packets;
                 }
@@ -76,17 +79,23 @@ impl DecodeSession {
                 if received.is_err() {
                     break;
                 }
+                let timestamp = self.clock.timestamp(&decoded, meta.time_base_sec)
+                    .map_err(|error| NativeVisionError::new("decode_failed", error, true))?;
                 if process_decoded_frame(
                     &mut self.state,
                     meta,
                     &decoded,
+                    timestamp,
                     setup,
                     &cancelled,
                     progress,
-                )? {
+                )? && (!self.clock.requires_full_decode() || cancelled.load(Ordering::Relaxed)) {
                     break;
                 }
             }
+        }
+        if !cancelled.load(Ordering::Relaxed) {
+            self.clock.finish().map_err(|error| NativeVisionError::new("decode_failed", error, true))?;
         }
         diagnostics::append(
             "decode",

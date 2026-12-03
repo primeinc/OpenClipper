@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Open Clipper Privacy",
+  "productName": "Open Clipper",
   "version": "26.11.7",
-  "identifier": "com.openclipper.privacy",
+  "identifier": "com.openclipper.app",
   "build": {
     "beforeDevCommand": "npm run dev:tauri",
     "devUrl": "http://localhost:1420",
@@ -15,7 +15,7 @@
       {
         "label": "main",
         "generalAutofillEnabled": false,
-        "title": "Open Clipper Privacy",
+        "title": "Open Clipper",
         "width": 960,
         "height": 640,
         "minWidth": 800,
@@ -45,7 +45,12 @@
       "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ws://localhost:1420 ws://localhost:1421 http://localhost:1420 ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';"
     }
   },
-  "plugins": {"updater": {"pubkey": "", "endpoints": []}},
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": []
+    }
+  },
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": false,

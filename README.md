@@ -1,4 +1,4 @@
-# Open Clipper Privacy
+# Open Clipper
 
 A local-first Windows desktop video editor based on [Open Clipper by GrepCut](https://github.com/GrepCut/OpenClipper). This fork removes the external Studio website integration, vendor account and publishing middleware, application telemetry and automatic app-initiated network activity. Local editing-package export and direct provider publishing remain available; optional external access requires explicit consent. Windows and WebView2 can have separate platform-managed network activity, as documented in the privacy contract. The original MIT license and attribution remain intact.
 
@@ -6,7 +6,7 @@ A local-first Windows desktop video editor based on [Open Clipper by GrepCut](ht
 
 ## Verified builds and releases
 
-The standalone privacy edition lives on `privacy-first`, separate from `master`. Download an unsigned Windows portable build only from a successful [privacy-native workflow](https://github.com/primeinc/OpenClipper/actions/workflows/privacy-native.yml) for the intended commit. Compare the artifact digest, executable hash and embedded `source-revision.txt` with the matching build evidence. Actions artifacts expire and older privacy tags do not automatically include subsequent security repairs.
+The single Open Clipper product is maintained on `master`. This integration is not a separate privacy edition. Download an unsigned Windows portable build only from a successful [privacy-native workflow](https://github.com/primeinc/OpenClipper/actions/workflows/privacy-native.yml) for the intended commit. Compare the artifact digest, executable hash and embedded `source-revision.txt` with the matching build evidence. Actions artifacts expire and older privacy tags do not automatically include subsequent security repairs.
 
 See [release and verification](docs/RELEASE.md) for the exact-head review gate, package validation, supported platforms and distribution procedure. The [privacy contract](docs/PRIVACY.md) explains per-project consent and OS-managed WebView2 activity.
 
@@ -57,7 +57,7 @@ No vendor backend or account configuration is required. See [DirectML (Windows G
 | Launch an existing fast build | `npm run tauri:preview:fast` |
 | Frontend verification | `npm test`, `npx tsc --noEmit`, `npm run build:tauri` |
 
-No default updater feed or automatic checks. Optional manual signed updates use a user-approved HTTPS feed, artifact origin and independently verified signing key. Use only the independent privacy branch's verified builds.
+No default updater feed or automatic checks. Optional manual signed updates use a user-approved HTTPS feed, artifact origin and independently verified signing key. Use builds verified against the exact integrated commit on master.
 
 ## MCP
 

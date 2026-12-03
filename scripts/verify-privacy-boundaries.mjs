@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 const config=JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json","utf8"));
 const security=config.app.security;
-assert.equal(config.identifier,"com.openclipper.privacy");
+assert.equal(config.identifier,"com.openclipper.app");
 assert.equal(security.assetProtocol.enable,false);
 assert.deepEqual(security.assetProtocol.scope,[]);
 assert.equal(config.bundle.createUpdaterArtifacts,false);
