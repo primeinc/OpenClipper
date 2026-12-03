@@ -41,7 +41,9 @@ MIRROR_ROOT = SCRIPT_DIR / "r2_mirror"
 ROLLBACK_ROOT = SCRIPT_DIR / "_rolled_back"
 
 PRODUCT_NAME = "Open Clipper"
-DEFAULT_BASE_URL = "https://updates.openclipper.grepcut.com"
+# The privacy edition must not silently inherit the original SaaS release origin.
+# This is a reserved, non-routable placeholder for local manifest generation.
+DEFAULT_BASE_URL = "https://updates.invalid"
 PLATFORM_KEY = "windows-x86_64"
 PLATFORM_DIR = Path("windows") / "x86_64"
 DEFAULT_CHANNEL = "stable"
