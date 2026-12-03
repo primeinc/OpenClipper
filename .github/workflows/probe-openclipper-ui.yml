@@ -1,0 +1,36 @@
+name: OpenClipper visual startup regression
+on:
+  push:
+    branches: [fix/single-openclipper-visible-startup]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  visual-startup:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Fetch exact released-to-user Windows binary, no rebuild
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47061886958 -R primeinc/OpenClipper -n OpenClipper-privacy-native-preview -D preview
+          $revision = (Get-Content preview/source-revision.txt -Raw).Trim()
+          if ($revision -ne '2840c5ef5f28c66e54fbf6acc01e1bcbfc8241a9') { throw 'Wrong binary revision' }
+      - name: Assert visible, interactive WebView2 and record actual screenshot
+        shell: pwsh
+        run: node scripts/probe-ui-visibility.mjs preview/open-clipper.exe
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: openclipper-visual-startup-proof
+          path: |
+            ui-proof.json
+            ui-proof.png
+          if-no-files-found: warn
