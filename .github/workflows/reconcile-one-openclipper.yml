@@ -1,0 +1,127 @@
+name: Reconcile one OpenClipper integration
+on:
+  push:
+    branches: [integration/openclipper-single-app]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: reconcile-single-openclipper
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: "!contains(github.event.head_commit.message, '[one-app-merged]')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Merge master and reconcile thirteen reviewed collisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'OpenClipper integration'
+          git config user.email 'openclipper-integration@users.noreply.github.com'
+          git fetch origin master
+          git merge --no-ff --no-commit origin/master || true
+          git diff --name-only --diff-filter=U | sort > /tmp/unmerged
+          cat /tmp/unmerged
+          cat > /tmp/expected <<'EOF'
+          README.md
+          package-lock.json
+          package.json
+          scripts/frame-order-fixture.mjs
+          scripts/run-tauri.mjs
+          scripts/stage-open-clipper-mcp.mjs
+          scripts/stage-windows-runtime-dlls.mjs
+          src-tauri/.cargo/config.toml
+          src-tauri/src/app/bootstrap.rs
+          src-tauri/src/video/ffmpeg/frames.rs
+          src-tauri/tauri.conf.json
+          src/features/clipper/shared/render-failure-report.util.ts
+          vite.config.ts
+          EOF
+          diff -u /tmp/expected /tmp/unmerged
+          while IFS= read -r path; do
+            case "$path" in
+              scripts/frame-order-fixture.mjs|src-tauri/src/video/ffmpeg/frames.rs)
+                git checkout --theirs -- "$path" ;;
+              *)
+                git checkout --ours -- "$path" ;;
+            esac
+            git add -- "$path"
+          done < /tmp/unmerged
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          cfgpath = Path('src-tauri/tauri.conf.json')
+          cfg = json.loads(cfgpath.read_text())
+          cfg['productName'] = 'Open Clipper'
+          cfg['identifier'] = 'com.openclipper.app'
+          cfg['app']['windows'][0]['title'] = 'Open Clipper'
+          cfgpath.write_text(json.dumps(cfg, indent=2) + '\n')
+          bootstrap = Path('src-tauri/src/app/bootstrap.rs')
+          code = bootstrap.read_text()
+          anchor = '        .manage(NativeJobRegistry::default())'
+          assert anchor in code and 'ExportFrameStreams::default()' not in code
+          code = code.replace(anchor, anchor + '\n        .manage(crate::commands::clipper::export_frames::ExportFrameStreams::default())', 1)
+          bootstrap.write_text(code)
+          package = Path('package.json')
+          pkg = json.loads(package.read_text())
+          pkg['dependencies']['mediabunny'] = '1.66.2'
+          pkg['dependencies']['@mediabunny/mp3-encoder'] = '1.66.2'
+          pkg['dependencies']['zod'] = '4.6.7'
+          pkg['devDependencies']['vitest'] = '5.1.2'
+          package.write_text(json.dumps(pkg, indent=2) + '\n')
+          readme = Path('README.md')
+          s = readme.read_text()
+          s = s.replace('# Open Clipper Privacy', '# Open Clipper', 1)
+          s = s.replace('The standalone privacy edition lives on `privacy-first`, separate from `master`.', 'The single Open Clipper product is maintained on `master`. This integration is not a separate privacy edition.')
+          s = s.replace('Use only the independent privacy branch\'s verified builds.', 'Use builds verified against the exact integrated commit on master.')
+          readme.write_text(s)
+          assert cfg['identifier'] == 'com.openclipper.app'
+          assert 'recover_nominal_composition' in Path('src-tauri/src/video/ffmpeg/frames.rs').read_text()
+          assert 'ExportFrameStreams::default()' in bootstrap.read_text()
+          assert 'api.grepcut.com' not in cfgpath.read_text()
+          PY
+          git add README.md package.json src-tauri/tauri.conf.json src-tauri/src/app/bootstrap.rs
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+      - name: Regenerate lockfile with master security versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git add package-lock.json
+      - name: Validate merged frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --strict-allow-scripts
+          node scripts/privacy-module-graph.mjs
+          npx tsc --noEmit
+          npm test
+          npm run build:tauri
+          node scripts/verify-privacy-boundaries.mjs
+      - name: Commit only after frontend validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files -u)"
+          git add -A
+          git diff --cached --check
+          git commit -m 'Integrate privacy into the original OpenClipper [one-app-merged]'
+          git push origin HEAD:integration/openclipper-single-app
+          echo "INTEGRATED_COMMIT=$(git rev-parse HEAD)"
+      - name: Publish failed integration diagnosis
+        if: failure()
+        shell: bash
+        run: |
+          git status --short || true
+          git diff --name-only --diff-filter=U || true
