@@ -2,6 +2,15 @@
 
 This is an independent desktop edition of Open Clipper, split at the `privacy-split-base-26.11.7` tag. The regular upstream edition and its data are not modified. Local editing, clips, captioning, local exports and the installed local speech models remain the primary workflow.
 
+## Scope: remove unwanted vendor services, preserve the desktop app
+
+This edition removes the original GrepCut/Studio SaaS dependencies, vendor account services,
+unrequested telemetry and remote Studio transfer. It is **not** an anonymity suite, a replacement
+for Windows privacy settings, or a mandate to add more prompts to local editing and export.
+Local editing, video export, diagnostics and transcription remain ordinary desktop features.
+Optional direct cloud providers remain user-selected and off by default. No additional native
+render-origin attestation is implied by user approval of an export.
+
 ## Consent controls
 
 | Optional access | Default | UI | Data/destination |

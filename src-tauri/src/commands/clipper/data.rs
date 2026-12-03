@@ -312,6 +312,8 @@ pub async fn copy_clipper_export_file(
 ) -> Result<(), String> {
     let source = clipper_export_file_path(&app, &project_id, &file_name)?;
     let private_root = app.path().app_local_data_dir().map_err(|e|e.to_string())?;
+    let dialog_slot=crate::privacy::native_dialog_slots().acquire_owned().await
+        .map_err(|_|"Native dialog unavailable".to_string())?;
     tokio::task::spawn_blocking(move || {
         let source = crate::infra::local_path::checked_local_file(&source)?;
         let mut options = fs::OpenOptions::new();
@@ -329,6 +331,7 @@ pub async fn copy_clipper_export_file(
             .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show() {
             return Err("Export copy cancelled".into());
         }
+        drop(dialog_slot);
         // Revalidate after the native prompt, before opening the destination.
         let destination = crate::infra::local_path::checked_local_destination(&destination, &private_root)?;
         let mut output = fs::OpenOptions::new().write(true).create(true).truncate(true)

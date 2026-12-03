@@ -13,6 +13,11 @@ use tokio::io::{AsyncReadExt,AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 
 const CHUNK:usize=4*1024*1024;
+fn uncertain_retry_notice(previous_pending:bool)->&'static str {
+    if previous_pending {
+        "\nWARNING: A previous publication has an unknown outcome and MAY ALREADY BE LIVE. Retrying can create a duplicate post. Check the provider before continuing."
+    }else{""}
+}
 const YOUTUBE_INIT:&str="https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status";
 const X_BASE:&str="https://api.x.com/2";
 
@@ -193,29 +198,38 @@ pub async fn publish_direct_export(app:AppHandle,db:State<'_,LocalDb>,state:Stat
     let result:Result<ClipperExportPublishRecord,String>=async{
         let history=ExportPublishRepository::list_by_export_id(&db.database,&export.id).await.map_err(|e|e.to_string())?;
         if history.iter().any(|r|r.platform==platform&&r.status=="succeeded"){return Err("Already published to this provider".into());}
-        if history.iter().any(|r|r.platform==platform&&r.status=="pending")&&!input.retry_uncertain{return Err("Previous outcome uncertain. Check the provider before explicitly retrying".into());}
+        let previous_pending=history.iter().any(|r|r.platform==platform&&r.status=="pending");
+        if previous_pending&&!input.retry_uncertain{return Err("Previous outcome uncertain. Check the provider before explicitly retrying".into());}
         let path=clipper_export_file_path(&app,&export.project_id,&export.file_name)?;
         if path.extension().and_then(|v|v.to_str()).is_none_or(|s|!s.eq_ignore_ascii_case("mp4")){return Err("Only rendered MP4 exports are supported".into());}
-        let media=tauri::async_runtime::spawn_blocking(move||super::media_source::snapshot(path))
+        let snapshot_cancel=cancel.clone();
+        let media=tauri::async_runtime::spawn_blocking(move||super::media_source::snapshot_with_token(path,&snapshot_cancel))
             .await.map_err(|e|e.to_string())??;
         let size=media.identity.size;
         if size==0||export.file_size<0||size!=export.file_size as u64{return Err("Export size differs from its local record".into());}
         let token={let active=state.0.lock().await;available_key(&active,&input.provider)?};
         let privacy=if grant.remind{"\nThis sends the selected video, metadata, IP and access token directly to the provider. The provider may retain data or charge fees."}else{""};
-        let message=format!("Publish a user-selected local file to {}?\nProject: {}\nFile: {}\nBytes: {}\nSHA-256: {}\nTitle / post: {}\nDescription: {}\nVisibility: {}\nMade for kids: {}{}\n\nThe editor's export record is not proof of render provenance. Verify the actual file. After accepting, you must independently select this exact file in the native file picker.",
+        let retry_notice=uncertain_retry_notice(previous_pending);
+        let message=format!("Publish a user-selected local file to {}?\nProject: {}\nFile: {}\nBytes: {}\nSHA-256: {}\nTitle / post: {}\nDescription: {}\nVisibility: {}\nMade for kids: {}{}{}\n\nThe editor's export record is not proof of render provenance. Verify the actual file. After accepting, you must independently select this exact file in the native file picker.",
             platform,super::dialog_field(&export.project_id,160),
             super::dialog_field(&media.identity.path.to_string_lossy(),1024),size,media.identity.digest,
             super::dialog_field(&input.title,280),super::dialog_field(&input.description,5000),
-            input.privacy_status.as_deref().unwrap_or("Account visibility (X)"),input.made_for_kids.map(|v|v.to_string()).unwrap_or_else(||"Not applicable".into()),privacy);
+            input.privacy_status.as_deref().unwrap_or("Account visibility (X)"),input.made_for_kids.map(|v|v.to_string()).unwrap_or_else(||"Not applicable".into()),privacy,retry_notice);
         let dialog=app.clone();
-        let accepted=tauri::async_runtime::spawn_blocking(move||dialog.dialog().message(message).title("Confirm publication").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Publication confirmation failed")?;
+        let dialog_slot=super::native_dialog_slots().acquire_owned().await.map_err(|_|"Native dialog unavailable")?;
+        let accepted=tauri::async_runtime::spawn_blocking(move||{
+            let _dialog_slot=dialog_slot;
+            dialog.dialog().message(message).title("Confirm publication").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
+        }).await.map_err(|_|"Publication confirmation failed")?;
         if !accepted||cancel.is_cancelled()||get_permission(&db.database,&export.project_id,&input.provider).await?!=grant{return Err("Publication cancelled or permission changed".into());}
         // A native file selection, not a renderer-supplied ID, authorizes the
         // specific held bytes. No request or pending publication record exists
         // before this succeeds. The picker never preselects the filename.
         let expected=media.identity.path.clone();
         let dialog=app.clone();
+        let picker_slot=super::native_dialog_slots().acquire_owned().await.map_err(|_|"Native dialog unavailable")?;
         let chosen=tauri::async_runtime::spawn_blocking(move||{
+            let _picker_slot=picker_slot;
             let mut picker=dialog.dialog().file().set_title("Select exact export to publish").add_filter("MP4 video",&["mp4"]);
             if let Some(parent)=expected.parent(){picker=picker.set_directory(parent);}
             let chosen=picker.blocking_pick_file().ok_or("Export selection cancelled")?.into_path().map_err(|e|e.to_string())?;
@@ -285,6 +299,12 @@ mod privacy_tests{
         })}
     }
     fn response(status:u16,body:Value,location:Option<&str>)->Reply{Reply{status:StatusCode::from_u16(status).unwrap(),body:serde_json::to_vec(&body).unwrap(),location:location.map(str::to_owned),range:None}}
+    #[test]
+    fn uncertain_retry_requires_explicit_trusted_disclosure() {
+        assert!(uncertain_retry_notice(false).is_empty());
+        assert!(uncertain_retry_notice(true).contains("duplicate"));
+        assert!(uncertain_retry_notice(true).contains("MAY ALREADY BE LIVE"));
+    }
     #[test]fn destination_and_offset(){
         assert!(upload_url("https://www.googleapis.com/upload/youtube/v3/videos?upload_id=abc").is_ok());
         for url in ["http://www.googleapis.com/upload/youtube/v3/videos?upload_id=abc","https://evil.example/upload/youtube/v3/videos?upload_id=abc","https://user@www.googleapis.com/upload/youtube/v3/videos?upload_id=abc"]{assert!(upload_url(url).is_err());}

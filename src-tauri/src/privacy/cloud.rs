@@ -16,7 +16,6 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 16_000;
 const CHUNK_SAMPLES: u32 = SAMPLE_RATE * 300;
 static ISOLATION_SLOT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-static DIALOG_WORKERS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 // Native owns the authorized file handle, sample boundaries and upload bytes.
 // The renderer cannot substitute a path or an arbitrary payload after consent.
@@ -151,7 +150,7 @@ fn ensure_expiry_sweeper(app: &AppHandle, state: &PrivacyState) {
 // async caller does not release capacity until the actual native dialog closes.
 // This prevents an attacker from accumulating detached Windows dialogs.
 async fn acquire_dialog_worker(preparation: &Preparation) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
-    let slots=DIALOG_WORKERS.get_or_init(||Arc::new(tokio::sync::Semaphore::new(2))).clone();
+    let slots=super::native_dialog_slots();
     let deadline=Instant::now()+Duration::from_secs(300);
     loop {
         preparation.check()?;
@@ -615,7 +614,7 @@ mod tests {
         };
         let first=acquire_dialog_worker(&prep).await.unwrap();
         let second=acquire_dialog_worker(&prep).await.unwrap();
-        let slots=DIALOG_WORKERS.get().unwrap();
+        let slots=super::super::native_dialog_slots();
         assert_eq!(slots.available_permits(),0,"Worker permits leaked before native dialog closed");
         drop(first);
         drop(second);

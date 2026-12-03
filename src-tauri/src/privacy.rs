@@ -4,7 +4,7 @@ mod media_source;
 mod credentials;
 pub mod external_links;
 pub mod publish;
-use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak}};
+use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Weak, OnceLock}};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, SqliteTransactionMode, TransactionOptions, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -14,6 +14,11 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 // Odd epoch = allowed. Every state transition invalidates existing download permits.
 static MODEL_DOWNLOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
+// Shared by every native dialog reachable from a renderer command.
+static NATIVE_DIALOG_SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+pub(crate) fn native_dialog_slots() -> Arc<tokio::sync::Semaphore> {
+    NATIVE_DIALOG_SLOTS.get_or_init(||Arc::new(tokio::sync::Semaphore::new(2))).clone()
+}
 #[derive(Clone, Copy)]
 pub struct ModelDownloadPermit(u64);
 
