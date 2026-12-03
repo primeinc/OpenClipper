@@ -1,7 +1,7 @@
 // Black-box visual startup proof for the exact already-built Windows application.
 // The existing runtime smoke accepted React root children behind the boot overlay.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeFile, mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
@@ -20,10 +20,21 @@ async function freePort(){
   return n;
 }
 const port=await freePort();
+const httpPort=await freePort();
+const proxy=createServer(socket=>{
+  socket.once("data",()=>socket.end("HTTP/1.1 502 Denied outbound network\nContent-Length: 0\nConnection: close\n\n"));
+});
+await new Promise((ok,fail)=>{proxy.once("error",fail);proxy.listen(0,"127.0.0.1",ok)});
+const proxyUrl="http://127.0.0.1:"+proxy.address().port;
 const app=spawn(exe,[],{
   cwd:dirname(exe),windowsHide:false,stdio:["ignore","pipe","pipe"],
   env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:profile,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port}
+    OPEN_CLIPPER_MCP_PORT:String(httpPort),
+    HTTP_PROXY:proxyUrl,HTTPS_PROXY:proxyUrl,ALL_PROXY:proxyUrl,
+    NO_PROXY:"localhost,127.0.0.1,tauri.localhost,ipc.localhost,grepcut-media.localhost",
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port+
+      " --proxy-server="+proxyUrl+
+      " --proxy-bypass-list=localhost;127.0.0.1;tauri.localhost;ipc.localhost;grepcut-media.localhost"}
 });
 let stderr="",spawnError=null;
 for(const x of [app.stdout,app.stderr])x.on("data",d=>{stderr=(stderr+String(d)).slice(-5000)});
@@ -40,7 +51,29 @@ for(let i=0;i<120;i++){
   }catch{}
   await sleep(500);
 }
-if(!wsUrl)throw Error("WebView2 page target unavailable");
+if(!wsUrl){
+  // Even without CDP, preserve real screen/process state for incident diagnosis.
+  const ps=[
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    "$screen=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds",
+    "$bmp=New-Object System.Drawing.Bitmap -ArgumentList $screen.Width,$screen.Height",
+    "$graphics=[System.Drawing.Graphics]::FromImage($bmp)",
+    "$graphics.CopyFromScreen($screen.Location,[System.Drawing.Point]::Empty,$screen.Size)",
+    "$bmp.Save((Join-Path (Get-Location) 'ui-screen.png'),[System.Drawing.Imaging.ImageFormat]::Png)",
+    "Get-Process -Name 'open-clipper' -ErrorAction SilentlyContinue | Select-Object Id,MainWindowTitle,MainWindowHandle,Responding | ConvertTo-Json"
+  ].join("; ");
+  const capture=spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",ps],{encoding:"utf8",timeout:15000});
+  await writeFile("ui-proof.json",JSON.stringify({
+    reason:"CDP page target unavailable after 60 seconds",pid:app.pid,
+    processReport:capture.stdout,processErrors:capture.stderr,
+    captureExit:capture.status,stderr
+  },null,2));
+  console.log("Native screenshot/process state:",capture.stdout,capture.stderr);
+  try{app.kill()}catch{}
+  proxy.close();
+  throw Error("WebView2 page target unavailable; OS screenshot and process captured");
+}
 async function cdp(method,params={}){
   const ws=new WebSocket(wsUrl);
   try{
@@ -111,4 +144,4 @@ try{
   if(!passed)throw Error("UI unviewable: boot overlay persists or no visible interactive controls");
   if(screenshotFailure)throw Error("Unable to capture the rendered WebView2 screenshot: "+screenshotFailure);
   console.log("PASS visible OpenClipper route and screenshot; boot overlay removed");
-}finally{try{app.kill()}catch{}}
+}finally{try{app.kill()}catch{};proxy.close()}

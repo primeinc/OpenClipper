@@ -25,7 +25,9 @@ jobs:
           if ($revision -ne '2840c5ef5f28c66e54fbf6acc01e1bcbfc8241a9') { throw 'Wrong binary revision' }
       - name: Assert visible, interactive WebView2 and record actual screenshot
         shell: pwsh
-        run: node scripts/probe-ui-visibility.mjs preview/open-clipper.exe
+        run: |
+          node --check scripts/probe-ui-visibility.mjs
+          node scripts/probe-ui-visibility.mjs preview/open-clipper.exe
       - if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -33,4 +35,5 @@ jobs:
           path: |
             ui-proof.json
             ui-proof.png
+            ui-screen.png
           if-no-files-found: warn
