@@ -3,6 +3,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::Path;
 use crate::privacy::{ModelDownloadPermit, require_model_downloads};
 use tauri::{AppHandle, Emitter};
@@ -19,11 +20,18 @@ pub struct ModelDownloadEvent {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
+    sha256_file_cancellable(path, None)
+}
+
+/// Hash local bytes while permitting native cloud operation cancellation.
+/// Ordinary model-cache checks use the same function without an operation flag.
+pub fn sha256_file_cancellable(path: &Path, cancelled: Option<&AtomicBool>) -> Result<String, String> {
     let mut file =
         std::fs::File::open(path).map_err(|error| format!("Cannot read file: {error}"))?;
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) { return Err("Model verification cancelled".into()); }
         let count = file
             .read(&mut buffer)
             .map_err(|error| format!("Cannot hash file: {error}"))?;
@@ -32,6 +40,7 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
         }
         digest.update(&buffer[..count]);
     }
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) { return Err("Model verification cancelled".into()); }
     Ok(format!("{:x}", digest.finalize()))
 }
 
@@ -152,4 +161,18 @@ pub fn download_url_to_file(
     })?;
     emit(received, true, None);
     Ok(())
+}
+
+#[cfg(test)]
+mod privacy_hash_tests {
+    use super::*;
+    #[test]
+    fn privacy_cancellable_model_hash_rejects_cancelled_reads() {
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("model.bin");
+        std::fs::write(&file,b"known model bytes").unwrap();
+        assert_eq!(sha256_file(&file).unwrap(),sha256_file_cancellable(&file,None).unwrap());
+        let cancelled=AtomicBool::new(true);
+        assert!(sha256_file_cancellable(&file,Some(&cancelled)).unwrap_err().contains("cancelled"));
+    }
 }

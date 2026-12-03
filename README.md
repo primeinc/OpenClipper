@@ -4,6 +4,12 @@ A local-first Windows desktop video editor based on [Open Clipper by GrepCut](ht
 
 **Read the [privacy contract](docs/PRIVACY.md) before using optional connections.** Local editing, reframing, captions, batch rendering and local file exports remain available. Cloud providers, YouTube imports, MCP project access, model downloads and local diagnostics are off by default. A cloud provider must be enabled for the individual project; reminders are on until separately disabled for that provider. API credentials are session-only by default, with a separate opt-in to Windows Credential Manager.
 
+## Verified builds and releases
+
+The standalone privacy edition lives on `privacy-first`, separate from `master`. Download an unsigned Windows portable build only from a successful [privacy-native workflow](https://github.com/primeinc/OpenClipper/actions/workflows/privacy-native.yml) for the intended commit. Compare the artifact digest, executable hash and embedded `source-revision.txt` with the matching build evidence. Actions artifacts expire and older privacy tags do not automatically include subsequent security repairs.
+
+See [release and verification](docs/RELEASE.md) for the exact-head review gate, package validation, supported platforms and distribution procedure. The [privacy contract](docs/PRIVACY.md) explains per-project consent and OS-managed WebView2 activity.
+
 ## Features
 
 - Local video import, clip selection and editing, keyframe-aligned auto-parts.

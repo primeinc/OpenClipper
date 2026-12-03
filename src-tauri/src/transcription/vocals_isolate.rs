@@ -1,7 +1,7 @@
 //! UVR-MDX-NET-Voc_FT (ONNX) — isolate vocals before ASR.
 //! Host STFT → ORT spectrogram core → iSTFT (UVR / audio-separator convention).
 
-use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file};
+use crate::infra::model_cache::{download_model_file_to_cache, verify_model_file_cancellable};
 use crate::privacy::begin_model_download;
 use crate::infra::ort_runtime::ensure_ort_loaded;
 use crate::transcription::types::TranscriptionError;
@@ -203,6 +203,7 @@ fn stft_channel(
     samples: &[f32],
     planner: &mut RealFftPlanner<f32>,
     spectrum: &mut [f32],
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(), String> {
     // samples length == CHUNK_SIZE; torch center=True → reflect pad TRIM each side.
     let padded = reflect_pad(samples, TRIM);
@@ -212,6 +213,7 @@ fn stft_channel(
     debug_assert_eq!(padded.len(), CHUNK_SIZE + N_FFT);
 
     for t in 0..DIM_T {
+        if t % 8 == 0 { check_cancelled(cancelled)?; }
         let start = t * HOP;
         let mut frame = vec![0.0f32; N_FFT];
         for i in 0..N_FFT {
@@ -228,13 +230,15 @@ fn stft_channel(
             spectrum[base + 1] = bin.im;
         }
     }
+    check_cancelled(cancelled)?;
     Ok(())
 }
 
-fn pack_stereo_spectrogram(left_spec: &[f32], right_spec: &[f32]) -> Vec<f32> {
+fn pack_stereo_spectrogram(left_spec: &[f32], right_spec: &[f32], cancelled: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
     // ONNX [1, 4, DIM_F, DIM_T] — L_re, L_im, R_re, R_im
     let mut out = vec![0.0f32; DIM_C * DIM_F * DIM_T];
     for f in 0..DIM_F {
+        if f % 16 == 0 { check_cancelled(cancelled)?; }
         for t in 0..DIM_T {
             let src = (f * DIM_T + t) * 2;
             let dst_t = f * DIM_T + t;
@@ -244,15 +248,16 @@ fn pack_stereo_spectrogram(left_spec: &[f32], right_spec: &[f32]) -> Vec<f32> {
             out[3 * DIM_F * DIM_T + dst_t] = right_spec[src + 1];
         }
     }
-    // UVR zeros the lowest 3 bins to reduce rumble.
     for c in 0..DIM_C {
+        check_cancelled(cancelled)?;
         for f in 0..3.min(DIM_F) {
             for t in 0..DIM_T {
                 out[c * DIM_F * DIM_T + f * DIM_T + t] = 0.0;
             }
         }
     }
-    out
+    check_cancelled(cancelled)?;
+    Ok(out)
 }
 
 fn istft_channel(
@@ -260,6 +265,7 @@ fn istft_channel(
     re: &[f32],
     im: &[f32],
     planner: &mut RealFftPlanner<f32>,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, String> {
     let c2r = planner.plan_fft_inverse(N_FFT);
     let mut scratch = c2r.make_scratch_vec();
@@ -269,6 +275,7 @@ fn istft_channel(
     let mut w_acc = vec![0.0f32; padded_len];
 
     for t in 0..DIM_T {
+        if t % 8 == 0 { check_cancelled(cancelled)?; }
         let mut spectrum = c2r.make_input_vec();
         for f in 0..N_BINS {
             if f < DIM_F {
@@ -301,16 +308,19 @@ fn istft_channel(
 
     let mut out = vec![0.0f32; CHUNK_SIZE];
     for i in 0..CHUNK_SIZE {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
         let idx = i + TRIM;
         let denom = w_acc[idx].max(1e-8);
         out[i] = acc[idx] / denom;
     }
+    check_cancelled(cancelled)?;
     Ok(out)
 }
 
 fn unpack_and_istft(
     pred: &[f32],
     planner: &mut RealFftPlanner<f32>,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(Vec<f32>, Vec<f32>), String> {
     let plane = DIM_F * DIM_T;
     if pred.len() < DIM_C * plane {
@@ -324,93 +334,132 @@ fn unpack_and_istft(
     let l_im = &pred[1 * plane..2 * plane];
     let r_re = &pred[2 * plane..3 * plane];
     let r_im = &pred[3 * plane..4 * plane];
-    let left = istft_channel(l_re, l_im, planner)?;
-    let right = istft_channel(r_re, r_im, planner)?;
+    let left = istft_channel(l_re, l_im, planner, cancelled)?;
+    check_cancelled(cancelled)?;
+    let right = istft_channel(r_re, r_im, planner, cancelled)?;
+    check_cancelled(cancelled)?;
     Ok((left, right))
 }
 
-fn read_wav_f32(path: &Path) -> Result<(Vec<f32>, u32, u16), String> {
+fn read_wav_f32(path: &Path, cancelled: Option<&AtomicBool>) -> Result<(Vec<f32>, u32, u16), String> {
+    check_cancelled(cancelled)?;
     let mut reader = hound::WavReader::open(path)
         .map_err(|error| format!("Failed to open WAV: {error}"))?;
     let spec = reader.spec();
-    let samples: Result<Vec<f32>, _> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().collect(),
+    let mut interleaved = Vec::new();
+    match spec.sample_format {
+        hound::SampleFormat::Float => {
+            for (i, sample) in reader.samples::<f32>().enumerate() {
+                if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+                interleaved.push(sample.map_err(|error| format!("Failed to read WAV samples: {error}"))?);
+            }
+        }
         hound::SampleFormat::Int => {
             let max = super::wav_pcm::int_sample_scale(spec.bits_per_sample);
-            reader
-                .samples::<i32>()
-                .map(|s| s.map(|v| v as f32 / max))
-                .collect()
+            for (i, sample) in reader.samples::<i32>().enumerate() {
+                if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+                let value = sample.map_err(|error| format!("Failed to read WAV samples: {error}"))?;
+                interleaved.push(value as f32 / max);
+            }
         }
-    };
-    let interleaved = samples.map_err(|error| format!("Failed to read WAV samples: {error}"))?;
+    }
+    check_cancelled(cancelled)?;
     Ok((interleaved, spec.sample_rate, spec.channels))
 }
 
-fn write_wav_f32_mono(path: &Path, samples: &[f32], sample_rate: u32) -> Result<(), String> {
+fn write_wav_f32_mono(path: &Path, samples: &[f32], sample_rate: u32, cancelled: Option<&AtomicBool>) -> Result<(), String> {
+    check_cancelled(cancelled)?;
     let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
+        channels: 1, sample_rate, bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(path, spec)
-        .map_err(|error| format!("Failed to create WAV: {error}"))?;
-    for &sample in samples {
-        let clipped = sample.clamp(-1.0, 1.0);
-        let i = (clipped * i16::MAX as f32).round() as i16;
-        writer
-            .write_sample(i)
-            .map_err(|error| format!("Failed to write WAV sample: {error}"))?;
+    // Each operation owns a distinct staging file. Dropping it on cancellation
+    // cannot delete or truncate another job's successful destination.
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut stage = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("Failed to stage vocals WAV: {error}"))?;
+    {
+        let mut writer = hound::WavWriter::new(stage.as_file_mut(), spec)
+            .map_err(|error| format!("Failed to create staged WAV: {error}"))?;
+        for (i, &sample) in samples.iter().enumerate() {
+            if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+            let clipped = sample.clamp(-1.0, 1.0);
+            writer.write_sample((clipped * i16::MAX as f32).round() as i16)
+                .map_err(|error| format!("Failed to write WAV sample: {error}"))?;
+        }
+        check_cancelled(cancelled)?;
+        writer.finalize().map_err(|error| format!("Failed to finalize WAV: {error}"))?;
     }
-    writer
-        .finalize()
-        .map_err(|error| format!("Failed to finalize WAV: {error}"))?;
+    check_cancelled(cancelled)?;
+    // tempfile 3.27.0 persist atomically replaces an existing destination;
+    // no failing/cancelling job ever unlinks a shared published path.
+    stage.persist(path).map_err(|error| format!("Failed to publish staged WAV: {error}"))?;
     Ok(())
 }
 
-fn interleaved_to_planar_stereo(interleaved: &[f32], channels: u16) -> (Vec<f32>, Vec<f32>) {
-    if channels == 1 {
-        return (interleaved.to_vec(), interleaved.to_vec());
-    }
-    let frames = interleaved.len() / channels as usize;
+fn interleaved_to_planar_stereo(interleaved: &[f32], channels: u16, cancelled: Option<&AtomicBool>) -> Result<(Vec<f32>, Vec<f32>), String> {
+    check_cancelled(cancelled)?;
+    if channels == 0 { return Err("WAV has no channels".into()); }
+    let channels = channels as usize;
+    let frames = interleaved.len() / channels;
     let mut left = Vec::with_capacity(frames);
     let mut right = Vec::with_capacity(frames);
     for frame in 0..frames {
-        let base = frame * channels as usize;
+        if frame % 4_096 == 0 { check_cancelled(cancelled)?; }
+        let base = frame * channels;
         left.push(interleaved[base]);
-        right.push(if channels as usize > 1 {
-            interleaved[base + 1]
-        } else {
-            interleaved[base]
-        });
+        right.push(interleaved[base + if channels > 1 { 1 } else { 0 }]);
     }
-    (left, right)
+    check_cancelled(cancelled)?;
+    Ok((left, right))
 }
 
-fn resample_linear(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+fn resample_linear(input: &[f32], from_rate: u32, to_rate: u32, cancelled: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
+    check_cancelled(cancelled)?;
+    if from_rate == 0 || to_rate == 0 { return Err("Invalid sample rate".into()); }
     if from_rate == to_rate || input.is_empty() {
-        return input.to_vec();
+        let mut out = Vec::with_capacity(input.len());
+        for chunk in input.chunks(4_096) {
+            check_cancelled(cancelled)?;
+            out.extend_from_slice(chunk);
+        }
+        check_cancelled(cancelled)?;
+        return Ok(out);
     }
     let out_len = ((input.len() as u64 * to_rate as u64) / from_rate as u64).max(1) as usize;
-    let mut out = vec![0.0f32; out_len];
+    let mut out = Vec::with_capacity(out_len);
     let scale = (input.len() - 1) as f64 / (out_len - 1).max(1) as f64;
-    for (i, sample) in out.iter_mut().enumerate() {
-        let src = i as f64 * scale;
-        let idx = src.floor() as usize;
-        let frac = (src - idx as f64) as f32;
-        let a = input[idx];
-        let b = input.get(idx + 1).copied().unwrap_or(a);
-        *sample = a + (b - a) * frac;
+    for i in 0..out_len {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+        let source = i as f64 * scale;
+        let index = source.floor() as usize;
+        let frac = (source - index as f64) as f32;
+        let a = input[index];
+        let b = input.get(index + 1).copied().unwrap_or(a);
+        out.push(a + (b - a) * frac);
     }
-    out
+    check_cancelled(cancelled)?;
+    Ok(out)
 }
 
-fn stereo_to_mono(left: &[f32], right: &[f32]) -> Vec<f32> {
-    left.iter()
-        .zip(right.iter())
-        .map(|(l, r)| (l + r) * 0.5)
-        .collect()
+fn stereo_to_mono(left: &[f32], right: &[f32], cancelled: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
+    let mut mono = Vec::with_capacity(left.len().min(right.len()));
+    for (i, (&l, &r)) in left.iter().zip(right.iter()).enumerate() {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+        mono.push((l + r) * 0.5);
+    }
+    check_cancelled(cancelled)?;
+    Ok(mono)
+}
+
+fn normalize_samples(samples: &[f32], peak: f32, cancelled: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
+    let mut output = Vec::with_capacity(samples.len());
+    for (i, &sample) in samples.iter().enumerate() {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+        output.push(sample / peak);
+    }
+    check_cancelled(cancelled)?;
+    Ok(output)
 }
 
 fn build_session(onnx_path: &Path) -> Result<(Session, String), String> {
@@ -462,11 +511,24 @@ fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), String> {
 
 fn get_or_create_session(
     onnx_path: &Path,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(std::sync::MutexGuard<'static, Option<CachedSession>>, String, bool), String> {
+    get_or_create_session_observed(onnx_path, cancelled, None)
+}
+
+// The observer is used by the regression to establish actual lock contention,
+// not just that a worker thread was spawned before setting cancellation.
+fn get_or_create_session_observed(
+    onnx_path: &Path,
+    cancelled: Option<&AtomicBool>,
+    on_contended: Option<&dyn Fn()>,
 ) -> Result<(std::sync::MutexGuard<'static, Option<CachedSession>>, String, bool), String> {
     let mut cache = loop {
+        check_cancelled(cancelled)?;
         match SESSION_CACHE.try_lock() {
             Ok(guard) => break guard,
             Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(observer) = on_contended { observer(); }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -474,13 +536,18 @@ fn get_or_create_session(
             }
         }
     };
+    check_cancelled(cancelled)?;
     let needs_rebuild = match cache.as_ref() {
         Some(cached) => cached.onnx_path != onnx_path,
         None => true,
     };
     if needs_rebuild {
-        verify_model_file(onnx_path, &format!("{MODEL_CDN_PREFIX}/{ONNX_FILE}"))?;
+        verify_model_file_cancellable(onnx_path, &format!("{MODEL_CDN_PREFIX}/{ONNX_FILE}"), cancelled)?;
+        check_cancelled(cancelled)?;
+        // ORT session creation is one opaque native call. We cannot interrupt
+        // that call, but cancellation prevents installation and inference after it.
         let (session, provider) = build_session(onnx_path)?;
+        check_cancelled(cancelled)?;
         *cache = Some(CachedSession {
             onnx_path: onnx_path.to_path_buf(),
             session,
@@ -551,31 +618,31 @@ fn isolate_vocals_at_model(
 ) -> Result<String, String> {
     let onnx_path = model_path.join(ONNX_FILE);
 
+    check_cancelled(cancelled)?;
     ensure_ort_loaded()?;
-
     check_cancelled(cancelled)?;
 
-    let (interleaved, sample_rate, channels) = read_wav_f32(input_wav)?;
+    let (interleaved, sample_rate, channels) = read_wav_f32(input_wav, cancelled)?;
     if channels == 0 {
         return Err("WAV has no channels".to_string());
     }
-    let (left, right) = interleaved_to_planar_stereo(&interleaved, channels);
-    let left = resample_linear(&left, sample_rate, SAMPLE_RATE);
-    let right = resample_linear(&right, sample_rate, SAMPLE_RATE);
+    let (left, right) = interleaved_to_planar_stereo(&interleaved, channels, cancelled)?;
+    let left = resample_linear(&left, sample_rate, SAMPLE_RATE, cancelled)?;
+    let right = resample_linear(&right, sample_rate, SAMPLE_RATE, cancelled)?;
     let total_len = left.len().min(right.len());
     let left = &left[..total_len];
     let right = &right[..total_len];
 
-    let peak = left
-        .iter()
-        .chain(right.iter())
-        .map(|s| s.abs())
-        .fold(0.0f32, f32::max)
-        .max(1e-8);
-    let left_n: Vec<f32> = left.iter().map(|s| s / peak).collect();
-    let right_n: Vec<f32> = right.iter().map(|s| s / peak).collect();
+    let mut peak = 0.0f32;
+    for (i, sample) in left.iter().chain(right.iter()).enumerate() {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
+        peak = peak.max(sample.abs());
+    }
+    let peak = peak.max(1e-8);
+    let left_n = normalize_samples(left, peak, cancelled)?;
+    let right_n = normalize_samples(right, peak, cancelled)?;
 
-    let (mut cache, active_provider, _session_rebuilt) = get_or_create_session(&onnx_path)?;
+    let (mut cache, active_provider, _session_rebuilt) = get_or_create_session(&onnx_path, cancelled)?;
     let session = &mut cache
         .as_mut()
         .ok_or_else(|| "ORT session is missing".to_string())?
@@ -607,20 +674,24 @@ fn isolate_vocals_at_model(
 
         let mut left_spec = vec![0.0f32; DIM_F * DIM_T * 2];
         let mut right_spec = vec![0.0f32; DIM_F * DIM_T * 2];
-        stft_channel(chunk_l, &mut planner, &mut left_spec)?;
-        stft_channel(chunk_r, &mut planner, &mut right_spec)?;
-        let spek = pack_stereo_spectrogram(&left_spec, &right_spec);
+        stft_channel(chunk_l, &mut planner, &mut left_spec, cancelled)?;
+        stft_channel(chunk_r, &mut planner, &mut right_spec, cancelled)?;
+        let spek = pack_stereo_spectrogram(&left_spec, &right_spec, cancelled)?;
 
         let input_tensor = Tensor::from_array(([1usize, DIM_C, DIM_F, DIM_T], spek))
             .map_err(|error| format!("ORT input tensor: {error}"))?;
+        check_cancelled(cancelled)?;
         let outputs = session
             .run(ort::inputs!["input" => input_tensor])
             .map_err(|error| format!("MDX inference: {error}"))?;
+        // A revoked request must not perform host iSTFT after opaque inference.
+        check_cancelled(cancelled)?;
         let (_shape, data) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|error| format!("MDX output extract: {error}"))?;
 
-        let (wav_l, wav_r) = unpack_and_istft(data, &mut planner)?;
+        let (wav_l, wav_r) = unpack_and_istft(data, &mut planner, cancelled)?;
+        check_cancelled(cancelled)?;
         // Drop STFT edge trim; keep GEN_SIZE samples.
         let keep = &wav_l[TRIM..TRIM + GEN_SIZE];
         let keep_r = &wav_r[TRIM..TRIM + GEN_SIZE];
@@ -646,14 +717,15 @@ fn isolate_vocals_at_model(
 
     out_l.truncate(n_sample);
     out_r.truncate(n_sample);
-    for sample in out_l.iter_mut().chain(out_r.iter_mut()) {
+    for (i, sample) in out_l.iter_mut().chain(out_r.iter_mut()).enumerate() {
+        if i % 4_096 == 0 { check_cancelled(cancelled)?; }
         *sample *= peak;
     }
 
     check_cancelled(cancelled)?;
 
-    let mono = stereo_to_mono(&out_l, &out_r);
-    let mono_16k = resample_linear(&mono, SAMPLE_RATE, ASR_SAMPLE_RATE);
+    let mono = stereo_to_mono(&out_l, &out_r, cancelled)?;
+    let mono_16k = resample_linear(&mono, SAMPLE_RATE, ASR_SAMPLE_RATE, cancelled)?;
 
     check_cancelled(cancelled)?;
 
@@ -666,7 +738,7 @@ fn isolate_vocals_at_model(
         callback(0.995)?;
     }
 
-    write_wav_f32_mono(output_wav, &mono_16k, ASR_SAMPLE_RATE)?;
+    write_wav_f32_mono(output_wav, &mono_16k, ASR_SAMPLE_RATE, cancelled)?;
 
     if let Some(callback) = on_progress.as_deref_mut() {
         callback(1.0)?;
@@ -698,7 +770,7 @@ mod tests {
     #[test]
     fn resample_preserves_silence_length_ratio() {
         let input = vec![0.0f32; 44_100];
-        let out = resample_linear(&input, 44_100, 16_000);
+        let out = resample_linear(&input, 44_100, 16_000, None).unwrap();
         assert!((out.len() as i32 - 16_000).abs() <= 1);
     }
 
@@ -721,4 +793,62 @@ mod tests {
         }
         assert!(covered >= total_len);
     }
+    #[test]
+    fn privacy_vocals_preprocessing_checks_cancel_before_and_during_work() {
+        let source = vec![0.125f32; 48_000];
+        let cancelled = AtomicBool::new(true);
+        assert!(resample_linear(&source, 16_000, 44_100, Some(&cancelled)).is_err());
+        assert!(interleaved_to_planar_stereo(&source, 1, Some(&cancelled)).is_err());
+        assert!(normalize_samples(&source, 0.5, Some(&cancelled)).is_err());
+        assert!(stereo_to_mono(&source, &source, Some(&cancelled)).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("source.wav");
+        let mut writer = hound::WavWriter::create(&wav, hound::WavSpec {
+            channels: 1, sample_rate: 16_000, bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        }).unwrap();
+        writer.write_sample(123i16).unwrap();
+        writer.finalize().unwrap();
+        assert!(read_wav_f32(&wav, Some(&cancelled)).is_err());
+        cancelled.store(false, Ordering::Release);
+        assert_eq!(read_wav_f32(&wav, Some(&cancelled)).unwrap().0.len(), 1);
+        assert_eq!(resample_linear(&source, 16_000, 44_100, Some(&cancelled)).unwrap().len(), 132_300);
+        let output = dir.path().join("output.wav");
+        cancelled.store(true, Ordering::Release);
+        std::fs::write(&output, b"existing successful job bytes").unwrap();
+        assert!(write_wav_f32_mono(&output, &source, 16_000, Some(&cancelled)).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"existing successful job bytes");
+        cancelled.store(false, Ordering::Release);
+        write_wav_f32_mono(&output, &source, 16_000, Some(&cancelled)).unwrap();
+        assert_eq!(read_wav_f32(&output, None).unwrap().0.len(), source.len());
+    }
+
+    #[test]
+    fn privacy_session_cache_wait_releases_on_cancellation() {
+        use std::sync::{Arc, mpsc};
+        let guard = SESSION_CACHE.lock().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_flag = cancelled.clone();
+        let (tx, rx) = mpsc::channel();
+        let (contended_tx, contended_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let on_contended = || { let _ = contended_tx.send(()); };
+            let result = get_or_create_session_observed(
+                Path::new("not-a-model.onnx"), Some(&worker_flag), Some(&on_contended))
+                .map(|_| ()).map_err(|error| error);
+            let _ = tx.send(result);
+        });
+        // The worker must actually encounter WouldBlock while this test owns
+        // SESSION_CACHE. A fixed sleep would not prove that on a busy runner.
+        contended_rx.recv_timeout(Duration::from_secs(1))
+            .expect("Worker did not enter the session-cache wait loop");
+        cancelled.store(true, Ordering::Release);
+        let result = rx.recv_timeout(Duration::from_millis(500));
+        drop(guard);
+        worker.join().unwrap();
+        let message = result.expect("Cancellation did not interrupt the session-cache waiter")
+            .expect_err("Cancelled waiter unexpectedly acquired an ORT session");
+        assert!(message.to_lowercase().contains("cancel"), "{message}");
+    }
+
 }

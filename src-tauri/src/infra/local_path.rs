@@ -50,9 +50,64 @@ pub fn checked_local_file(path:&Path)->Result<PathBuf,String>{
     Ok(path)
 }
 
+pub fn checked_local_directory(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() { return Err("Choose an absolute local directory".into()); }
+    #[cfg(windows)]
+    let path = drive_path(path)?;
+    #[cfg(not(windows))]
+    let path = {
+        let mut checked = PathBuf::new();
+        for component in path.components() {
+            match component {
+                std::path::Component::RootDir | std::path::Component::Normal(_) => checked.push(component),
+                _ => return Err("Unsupported directory path".into()),
+            }
+            if !std::fs::symlink_metadata(&checked).map_err(|e|e.to_string())?.is_dir() {
+                return Err("Linked or non-directory destination".into());
+            }
+        }
+        checked
+    };
+    if !std::fs::symlink_metadata(&path).map_err(|e|e.to_string())?.is_dir() {
+        return Err("Expected an existing local directory".into());
+    }
+    Ok(path)
+}
+
+pub fn checked_local_destination(path: &Path, private_root: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() { return Err("Choose an absolute local file path".into()); }
+    let name = path.file_name().and_then(|s|s.to_str()).ok_or("Invalid destination filename")?;
+    crate::clipper::data::validate_export_file_name(name)?;
+    let parent = checked_local_directory(path.parent().ok_or("Missing destination directory")?)?;
+    let parent = parent.canonicalize().map_err(|e|e.to_string())?;
+    let private_root = private_root.canonicalize().map_err(|e|e.to_string())?;
+    if parent.starts_with(&private_root) {
+        return Err("Choose a destination outside OpenClipper's private storage".into());
+    }
+    let destination = parent.join(name);
+    match std::fs::symlink_metadata(&destination) {
+        Ok(_) => { checked_local_file(&destination)?; }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(destination)
+}
+
 #[cfg(test)]
 mod privacy_tests{
     use super::*;
+    #[test]
+    fn destination_cannot_overwrite_private_storage() {
+        let dir = std::env::temp_dir().join(format!("export-destination-{}",uuid::Uuid::new_v4()));
+        let private = dir.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        assert!(checked_local_destination(&private.join("db.sqlite"), &private).is_err());
+        assert!(checked_local_destination(&dir.join("export.mp4"), &private).is_ok());
+        assert!(checked_local_destination(Path::new("relative.mp4"), &private).is_err());
+        #[cfg(windows)]
+        assert!(checked_local_destination(Path::new(r"\\example.invalid\share\export.mp4"), &private).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn rejects_urls_and_directories(){
         assert!(checked_local_file(Path::new("https://example.invalid/video.mp4")).is_err());

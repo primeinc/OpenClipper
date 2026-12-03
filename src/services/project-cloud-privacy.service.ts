@@ -9,6 +9,7 @@ export const CLOUD_DESTINATIONS: Record<CloudTranscriptionProvider, string> = {
 };
 type Purpose = "transcription" | "credential-test";
 export type ProjectPermission = { enabled: boolean; remind: boolean; revision: string };
+export type CloudSource = { path: string; startSec: number; endSec: number; isolateVocals: boolean };
 export type CloudOperationPermit = Readonly<{
   projectId: string;
   provider: CloudTranscriptionProvider;
@@ -19,6 +20,7 @@ export type CloudOperationPermit = Readonly<{
 }>;
 const PREFIX = "openclipper:privacy:v1:";
 const active = new Map<CloudOperationPermit, { controller: AbortController; cleanup: () => void }>();
+const preparing = new Map<string, {projectId:string; provider:CloudTranscriptionProvider; cancel:()=>void}>();
 
 function projectKey(projectId: string): string {
   if (!/^[A-Za-z0-9_-]{1,160}$/.test(projectId)) throw new Error("Invalid project ID");
@@ -28,6 +30,9 @@ export async function getCloudPermission(projectId: string, provider: CloudTrans
   return invoke<ProjectPermission>("get_project_privacy", { projectId, provider });
 }
 function invalidate(projectId: string, provider?: CloudTranscriptionProvider): void {
+  for (const pending of preparing.values()) {
+    if (pending.projectId === projectId && (!provider || pending.provider === provider)) pending.cancel();
+  }
   for (const permit of active.keys()) {
     if (permit.projectId === projectId && (!provider || permit.provider === provider)) finishCloudOperation(permit);
   }
@@ -69,22 +74,40 @@ export function clearProjectCloudPermissions(projectId: string): void {
   localStorage.removeItem(projectKey(projectId) + "engine");
 }
 export async function authorizeCloudOperation(
-  projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal, audioFileName?: string,
+  projectId: string, provider: CloudTranscriptionProvider, purpose: Purpose, signal?: AbortSignal, source?: CloudSource,
 ): Promise<CloudOperationPermit> {
   signal?.throwIfAborted();
-  // The native side loads the grant, displays the reminder, rechecks it and
-  // creates the permit. Renderer storage and saved credentials grant nothing.
-  const { token, chunkCount } = await invoke<{token:string; chunkCount:number}>("begin_cloud_operation", { projectId, provider, purpose, audioFileName });
-  if (signal?.aborted) {
-    await invoke("finish_cloud_operation", { token });
-    signal.throwIfAborted();
-  }
+  // The native reservation exists before the expensive IPC starts. It is not
+  // usable for egress. The same token is cancellable before and after promotion.
+  const token = await invoke<string>("reserve_cloud_operation", {projectId, provider, purpose});
   const controller = new AbortController();
-  const permit = Object.freeze({ projectId, provider, purpose, token, chunkCount, signal: controller.signal });
-  const abort = () => finishCloudOperation(permit);
-  signal?.addEventListener("abort", abort, { once: true });
-  active.set(permit, { controller, cleanup: () => signal?.removeEventListener("abort", abort) });
-  return permit;
+  let permit: CloudOperationPermit | undefined;
+  const abort = () => {
+    if (permit) {
+      finishCloudOperation(permit);
+    } else if (!controller.signal.aborted) {
+      controller.abort();
+      void invoke("finish_cloud_operation", {token}).catch(() => {});
+    }
+  };
+  preparing.set(token, {projectId, provider, cancel:abort});
+  signal?.addEventListener("abort", abort, {once:true});
+  try {
+    if (signal?.aborted) abort();
+    controller.signal.throwIfAborted();
+    const grant = await invoke<{token:string; chunkCount:number}>("begin_cloud_operation", {token, source});
+    controller.signal.throwIfAborted();
+    if (grant.token !== token) throw new Error("Native cloud operation token changed.");
+    permit = Object.freeze({projectId, provider, purpose, token, chunkCount:grant.chunkCount, signal:controller.signal});
+    active.set(permit, {controller, cleanup:()=>signal?.removeEventListener("abort", abort)});
+    return permit;
+  } catch (error) {
+    abort();
+    throw error;
+  } finally {
+    preparing.delete(token);
+    if (!permit) signal?.removeEventListener("abort", abort);
+  }
 }
 export function assertCloudOperation(permit: CloudOperationPermit, provider: CloudTranscriptionProvider, purpose: Purpose): void {
   if (!active.has(permit) || permit.provider !== provider || permit.purpose !== purpose) throw new Error("Cloud operation is not authorized.");

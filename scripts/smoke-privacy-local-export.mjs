@@ -61,7 +61,8 @@ export async function verifyDesktopExport({ evaluate, poll, directory, nativeDia
       return records?.find(r => r.formatId === "youtube" && r.clipIndex === 0 && r.fileSize > 0) || false;
     }, 180000);
     console.log("Persisted export", JSON.stringify(record));
-    await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
+    await nativeDialog("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination }, "Confirm local export copy", "Cancel");
+    await nativeDialog("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination }, "Confirm local export copy");
     const selected = Array.from({ length: 138 }, (_, i) => i + 21);
     const exportDir = await invoke("ensure_clipper_project_exports_dir", { projectId: id });
     const mp4Files = (await readdir(exportDir)).filter(name => name.endsWith(".mp4"));
@@ -80,6 +81,8 @@ export async function verifyDesktopExport({ evaluate, poll, directory, nativeDia
     try {
       await reject("publish_direct_export",{input:{...publish,provider:"x-publish",privacyStatus:null,madeForKids:null}},/enable|privacy/i);
       await nativeDialog("publish_direct_export",{input:publish},"Confirm publication","Cancel");
+      // The original GrepCut file-picker ceremony was intentionally removed.
+      // A cancelled native publication confirmation must not create a receipt or egress.
       const receipts=await invoke("clipper_export_publishes_list",{exportId:record.id});
       assert.deepEqual(receipts,[],"Cancelled publication created a receipt");
       await invoke("set_project_privacy",{...grant,enabled:false});

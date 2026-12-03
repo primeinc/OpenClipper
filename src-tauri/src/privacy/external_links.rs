@@ -1,7 +1,6 @@
 //! Explicit user navigation; no renderer opener permission or automatic launches.
 use std::sync::atomic::{AtomicU64,Ordering};
 use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt,MessageDialogButtons,MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 static LINK_EPOCH:AtomicU64=AtomicU64::new(0);
@@ -12,9 +11,7 @@ fn revoke(){super::advance_permission_epoch(&LINK_EPOCH,false);}
 pub async fn set_external_links_allowed(app:AppHandle,allowed:bool)->Result<(),String>{
     if !allowed{revoke();return Ok(());}
     let epoch=LINK_EPOCH.load(Ordering::Acquire);
-    let accepted=tauri::async_runtime::spawn_blocking(move||app.dialog().message("Allow explicitly selected external help and published-video links in the system browser for this session? External websites receive your IP address and may use their own cookies. The app will show the destination and ask before each launch. No project files will be automatically transferred.")
-        .title("External links").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show())
-        .await.map_err(|_|"Confirmation failed".to_string())?;
+    let accepted=super::native_confirm(app,"External links","Allow explicitly selected external help and published-video links in the system browser for this session? External websites receive your IP address and may use their own cookies. The app will show the destination and ask before each launch. No project files will be automatically transferred.".into()).await?;
     if !accepted{return Err("External links not enabled".into());}
     LINK_EPOCH.compare_exchange(epoch,epoch+if epoch%2==0{1}else{2},Ordering::AcqRel,Ordering::Acquire)
         .map_err(|_|"External link setting changed".to_string())?;
@@ -47,9 +44,7 @@ pub async fn open_private_external_link(app:AppHandle,url:String)->Result<(),Str
     if epoch%2==0{return Err("Enable external links in Settings first".into());}
     let url=approved(&url)?;
     let message=format!("Open this external website in your browser? It will receive normal browser connection metadata. No project file is attached.\n\n{url}");
-    let dialog_app=app.clone();
-    let accepted=tauri::async_runtime::spawn_blocking(move||dialog_app.dialog().message(message).title("Open external website")
-        .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;
+    let accepted=super::native_confirm(app.clone(),"Open external website",message).await?;
     if !accepted{return Err("External navigation cancelled".into());}
     if LINK_EPOCH.load(Ordering::Acquire)!=epoch{return Err("External links permission changed".into());}
     app.opener().open_url(url.to_string(),None::<&str>).map_err(|_|"Could not open system browser".into())

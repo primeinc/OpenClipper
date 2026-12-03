@@ -1,12 +1,12 @@
 //! Manual, session-scoped, signature-verified application updates.
 use serde::{Serialize, Deserialize};
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use std::time::Duration;
 use base64::Engine;
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -50,12 +50,19 @@ fn validate(source: &UpdateSource) -> Result<Vec<String>,String> {
     if artifact.path() != "/" || artifact.query().is_some() {
         return Err("Artifact origin must contain only scheme, host and optional port".into());
     }
-    let decoded = base64::engine::general_purpose::STANDARD.decode(source.public_key.trim())
-        .map_err(|_| "Enter a Tauri updater public key (base64)".to_string())?;
-    if decoded.len() < 40 || decoded.len() > 4096 {
-        return Err("Invalid updater public key length".into());
-    }
+    signing_key_fingerprint(&source.public_key)?;
     Ok(vec![endpoint.origin().ascii_serialization(), artifact.origin().ascii_serialization()])
+}
+
+// Fingerprint the exact decoded bytes supplied to Tauri's signature verifier,
+// including the Minisign public-key text. This is not a hash of the URL.
+fn signing_key_fingerprint(public_key: &str) -> Result<String, String> {
+    let decoded = base64::engine::general_purpose::STANDARD.decode(public_key.trim())
+        .map_err(|_| "Enter a Tauri updater public key (base64)".to_string())?;
+    if decoded.len() < 40 || decoded.len() > 4096 || std::str::from_utf8(&decoded).is_err() {
+        return Err("Invalid updater public key encoding or length".into());
+    }
+    Ok(format!("{:x}", Sha256::digest(&decoded)))
 }
 #[tauri::command]
 pub fn get_app_version() -> String { env!("CARGO_PKG_VERSION").into() }
@@ -75,10 +82,10 @@ pub async fn set_private_update_source(app: AppHandle, state: State<'_,PrivateUp
     if let Some(ref config)=source {
         validate(config)?;
         if crate::app::distribution::is_packaged() { return Err("Use Microsoft Store for this installation".into()); }
-        let message=format!("Allow manual update checks for this session? The configured server receives normal connection metadata, including your IP address and app version/target if encoded in the endpoint. No project data is sent.\n\nManifest: {}\nArtifact origin: {}\nOnly packages verified with your supplied signing key can be installed. Confirm this key independently with the publisher.", config.endpoint, config.artifact_origin);
-        let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
-            .title("Enable signed updates").kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_| "Confirmation failed".to_string())?;
+        let fingerprint = signing_key_fingerprint(&config.public_key)?;
+        let message=format!("Allow manual update checks for this session? The configured server receives normal connection metadata, including your IP address and app version/target if encoded in the endpoint. No project data is sent.\n\nManifest: {}\nArtifact origin: {}\nSigning key SHA-256 (decoded public-key file):\n{}\n\nCompare this fingerprint independently with the publisher. Only packages verified with this key can be installed.",
+            crate::privacy::dialog_field(&config.endpoint, 512), crate::privacy::dialog_field(&config.artifact_origin, 256), fingerprint);
+        let accepted=crate::privacy::native_confirm(app,"Enable signed updates",message).await?;
         if !accepted {return Err("Update access cancelled".into());}
     }
     let mut inner=state.0.lock().await;
@@ -133,18 +140,17 @@ pub async fn check_for_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)-
 }
 #[tauri::command]
 pub async fn install_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)->Result<(),String>{
-    let (update,cancel,revision)={
+    let (update,cancel,revision,fingerprint)={
         let mut inner=state.0.lock().await;
         if inner.busy || inner.source.is_none(){return Err("Updates disabled or busy".into());}
+        let fingerprint=signing_key_fingerprint(&inner.source.as_ref().ok_or("Updates disabled")?.public_key)?;
         let update=inner.pending.take().ok_or("Check for an update first")?;
         inner.busy=true;
-        (update,inner.cancel.clone(),inner.revision)
+        (update,inner.cancel.clone(),inner.revision,fingerprint)
     };
-    let message=format!("Download and install version {} from {}? Only a package passing verification against the configured signing key will be installed. The application may close.",update.version,update.download_url);
+    let message=format!("Download and install version {} from {}?\n\nSigning key SHA-256 (decoded public-key file):\n{}\n\nCompare this fingerprint independently with the publisher. Only a package verified with this key will be installed. The application may close.", crate::privacy::dialog_field(&update.version, 120),crate::privacy::dialog_field(update.download_url.as_str(), 512),fingerprint);
     let result: Result<Vec<u8>, String>=async{
-        let accepted=tauri::async_runtime::spawn_blocking(move || app.dialog().message(message)
-            .title("Install signed update").kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Confirmation failed".to_string())?;
+        let accepted=crate::privacy::native_confirm(app,"Install signed update",message).await?;
         if !accepted{return Err("Installation cancelled".into());}
         tokio::select!{
             biased;
@@ -163,6 +169,15 @@ pub async fn install_app_update(app:AppHandle,state:State<'_,PrivateUpdater>)->R
 #[cfg(test)]
 mod privacy_tests{
     use super::*;
+    #[test]
+    fn privacy_signing_key_fingerprint_binds_exact_decoded_bytes() {
+        let first=base64::engine::general_purpose::STANDARD.encode([b'a';48]);
+        let second=base64::engine::general_purpose::STANDARD.encode([b'b';48]);
+        assert_eq!(signing_key_fingerprint(&first).unwrap(),format!("{:x}",Sha256::digest([b'a';48])));
+        assert_eq!(signing_key_fingerprint(&format!("  {first}\n")).unwrap(), signing_key_fingerprint(&first).unwrap());
+        assert_ne!(signing_key_fingerprint(&first).unwrap(),signing_key_fingerprint(&second).unwrap());
+        assert!(signing_key_fingerprint("bad").is_err());
+    }
     #[test]
     fn update_source_is_https_and_origin_bound(){
         let origins=vec!["https://example.com".to_string()];

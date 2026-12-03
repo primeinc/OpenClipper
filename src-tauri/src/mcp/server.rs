@@ -149,7 +149,9 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<ListExportsParams>,
     ) -> Result<String, String> {
-        if let Some(project_id) = params.project_id.as_deref() { crate::privacy::require_mcp(self.database.as_ref(), project_id).await?; }
+        let requested = if let Some(project_id) = params.project_id.as_deref() {
+            Some(crate::privacy::require_mcp(self.database.as_ref(), project_id).await?)
+        } else { None };
         let items = ExportMapRepository::list_all(
             self.database.as_ref(),
             params.project_id.as_deref(),
@@ -157,11 +159,23 @@ impl OpenClipperMcpServer {
         .await
         .map_err(|e| e.to_string())?;
         let mut allowed = Vec::new();
+        let mut revisions = std::collections::HashMap::new();
         for item in items {
-            if crate::privacy::get_permission(self.database.as_ref(), &item.project_id, "mcp").await?.enabled { allowed.push(item); }
+            if !revisions.contains_key(&item.project_id) {
+                let permission = crate::privacy::get_permission(self.database.as_ref(), &item.project_id, "mcp").await?;
+                revisions.insert(item.project_id.clone(), permission);
+            }
+            if revisions[&item.project_id].enabled { allowed.push(item); }
         }
         let response = list_exports_response(allowed, &params);
-        serde_json::to_string_pretty(&response).map_err(|e| e.to_string())
+        let serialized = serde_json::to_string_pretty(&response).map_err(|e| e.to_string())?;
+        for (project, permission) in &revisions {
+            if permission.enabled { crate::privacy::check_mcp_revision(self.database.as_ref(), project, permission).await?; }
+        }
+        if let (Some(project), Some(permission)) = (params.project_id.as_deref(), requested.as_ref()) {
+            crate::privacy::check_mcp_revision(self.database.as_ref(), project, permission).await?;
+        }
+        Ok(serialized)
     }
 
     #[tool(description = "Get export details: transcript with timestamps and current title/description/hashtags")]
@@ -173,8 +187,10 @@ impl OpenClipperMcpServer {
             .await
             .map_err(|e| e.to_string())?;
         let record = mcp_export_or_not_found(record, &params.export_id)?;
-        crate::privacy::require_mcp(self.database.as_ref(), &record.project_id).await?;
-        serde_json::to_string_pretty(&export_details(&record)).map_err(|e| e.to_string())
+        let permission = crate::privacy::require_mcp(self.database.as_ref(), &record.project_id).await?;
+        let serialized = serde_json::to_string_pretty(&export_details(&record)).map_err(|e| e.to_string())?;
+        crate::privacy::check_mcp_revision(self.database.as_ref(), &record.project_id, &permission).await?;
+        Ok(serialized)
     }
 
     #[tool(
@@ -184,11 +200,12 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<PatchExportSocialParams>,
     ) -> Result<String, String> {
-        let existing = ExportRepository::get_by_id(self.database.as_ref(), &params.export_id)
+        let tx = crate::privacy::begin_mcp_write(self.database.as_ref()).await?;
+        let existing = ExportRepository::get_by_id(&tx, &params.export_id)
             .await
             .map_err(|e| e.to_string())?;
         let existing = mcp_export_or_not_found(existing, &params.export_id)?;
-        crate::privacy::require_mcp(self.database.as_ref(), &existing.project_id).await?;
+        crate::privacy::require_mcp(&tx, &existing.project_id).await?;
 
         let patch = ClipperExportSocialPatch {
             social_title: params.title,
@@ -199,7 +216,7 @@ impl OpenClipperMcpServer {
         };
         let mode = patch_mode_from_mcp(params.mode);
         let updated = ExportRepository::patch_social_metadata(
-            self.database.as_ref(),
+            &tx,
             &params.export_id,
             patch,
             mode,
@@ -207,7 +224,11 @@ impl OpenClipperMcpServer {
         .await
         .map_err(|e| e.to_string())?;
 
-        serde_json::to_string_pretty(&patch_result(&updated)).map_err(|e| e.to_string())
+        let serialized = serde_json::to_string_pretty(&patch_result(&updated)).map_err(|e| e.to_string())?;
+        // The immediate transaction orders this write before or after revocation.
+        // A durable authorized commit must not subsequently be reported as a failure.
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(serialized)
     }
 
     #[tool(
@@ -228,10 +249,12 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<ProjectIdParams>,
     ) -> Result<String, String> {
-        crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
+        let permission = crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
         let response =
             get_project_transcript_response(self.database.as_ref(), &params.project_id).await?;
-        pretty_json(&response)
+        let serialized = pretty_json(&response)?;
+        crate::privacy::check_mcp_revision(self.database.as_ref(), &params.project_id, &permission).await?;
+        Ok(serialized)
     }
 
     #[tool(description = "Get current AI clips for a project (word-index segments)")]
@@ -239,9 +262,11 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<ProjectIdParams>,
     ) -> Result<String, String> {
-        crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
+        let permission = crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
         let response = get_ai_clips_response(self.database.as_ref(), &params.project_id).await?;
-        pretty_json(&response)
+        let serialized = pretty_json(&response)?;
+        crate::privacy::check_mcp_revision(self.database.as_ref(), &params.project_id, &permission).await?;
+        Ok(serialized)
     }
 
     #[tool(
@@ -251,9 +276,15 @@ impl OpenClipperMcpServer {
         &self,
         Parameters(params): Parameters<PatchAiClipsParams>,
     ) -> Result<String, String> {
-        crate::privacy::require_mcp(self.database.as_ref(), &params.project_id).await?;
-        let response = patch_ai_clips_response(self.database.as_ref(), params).await?;
-        pretty_json(&response)
+        let project_id = params.project_id.clone();
+        let tx = crate::privacy::begin_mcp_write(self.database.as_ref()).await?;
+        crate::privacy::require_mcp(&tx, &project_id).await?;
+        let response = patch_ai_clips_response(&tx, params).await?;
+        let serialized = pretty_json(&response)?;
+        // Never return a permission error after a successful commit: append callers
+        // would otherwise retry an already durable mutation.
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(serialized)
     }
 }
 

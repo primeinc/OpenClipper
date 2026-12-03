@@ -105,6 +105,40 @@ export default defineConfig(({ mode, command }) => {
       sourcemap: false,
       rollupOptions: {
         input: join(rootDir, "index.html"),
+        output: {
+          // Explicit package boundaries, rather than raising the 500 kB limit.
+          onlyExplicitManualChunks: true,
+          manualChunks(id) {
+            const path = id.replace(/\\/g, "/");
+            // Vite browser=false virtual modules have no package path. Do not
+            // let the empty Node-only stub land in an application chunk.
+            if (id.replace(/^\0/, "").startsWith("__vite-browser-external")) return "vendor-browser-stubs";
+            const match = path.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+            const pkg = match?.[1];
+            if (!pkg) return;
+            if (["react", "react-dom", "scheduler"].includes(pkg)) return "vendor-react";
+            if (pkg === "@chakra-ui/react") {
+              return path.includes("/components/") ? "vendor-chakra-components" : "vendor-chakra-system";
+            }
+            if (pkg.startsWith("@emotion/")) return "vendor-emotion";
+            if (pkg === "mediabunny") {
+              // mediabunny 1.50.8 exports dist/modules/src/index.js. Keep the
+              // mutually dependent codec/sample utilities together, below
+              // input/output/container code (not a split by arbitrary size).
+              if (/\/mediabunny\/dist\/modules\/(?:shared\/|src\/(?:codec-data|codec|sample|packet|misc|logging|metadata|subtitles|pcm|resample|encode|decode|custom-coder|target|writer)\.js$)/.test(path)) {
+                return "vendor-media-primitives";
+              }
+              return "vendor-media";
+            }
+            if (pkg.startsWith("@mediabunny/")) return "vendor-media-encoders";
+            if (pkg === "framer-motion" || pkg.startsWith("motion-")) return "vendor-motion";
+            if (pkg === "lucide-react") return "vendor-icons";
+            if (pkg === "zod") return "vendor-schema";
+            // Leave the force-graph dependency graph to Rollup. Splitting only
+            // force-graph/d3 packages pulled their mutually dependent helpers
+            // into a different chunk and created a static import cycle.
+          },
+        },
       },
     },
     worker: {

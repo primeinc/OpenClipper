@@ -7,7 +7,6 @@ pub const EXPORTS_CHANGED_REASON_UPSERT: &str = "upsert";
 pub const EXPORTS_CHANGED_REASON_PATCH_SOCIAL: &str = "patch_social";
 pub const EXPORTS_CHANGED_REASON_PUBLISH: &str = "publish";
 pub const EXPORTS_CHANGED_REASON_DELETE: &str = "delete";
-pub const EXPORTS_CHANGED_REASON_MCP: &str = "mcp";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,12 +43,12 @@ mod tests {
         let event = ClipperExportsChangedEvent::new(
             Some("project-1".to_string()),
             Some("export-1".to_string()),
-            EXPORTS_CHANGED_REASON_MCP,
+            "patch_social",
         );
         let json = serde_json::to_value(&event).expect("serialize");
         assert_eq!(json["projectId"], "project-1");
         assert_eq!(json["exportId"], "export-1");
-        assert_eq!(json["reason"], "mcp");
+        assert_eq!(json["reason"], "patch_social");
     }
 
 

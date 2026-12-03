@@ -123,25 +123,32 @@ try {
   }, 90000);
   const invoke = (cmd, args = {}, timeout = 5000) => evaluate(targetUrl,
     `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`, timeout);
-  async function nativeDialog(cmd,args,title,choice="OK") {
-    const dialog = spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","scripts/confirm-privacy-dialog.ps1","-TargetPid",String(app.pid),"-Title",title,"-Choice",choice],{stdio:["ignore","pipe","pipe"],windowsHide:true});
-    let diagnostic="";
-    for(const stream of [dialog.stdout,dialog.stderr])stream.on("data",d=>{diagnostic+=d;});
-    const clicked=new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
+  async function nativeDialog(cmd,args,title,choice="OK",nextDialog=null) {
+    const children=[];
+    function clickNative(title,choice) {
+      const dialog = spawn("powershell.exe",["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","scripts/confirm-privacy-dialog.ps1","-TargetPid",String(app.pid),"-Title",title,"-Choice",choice],{stdio:["ignore","pipe","pipe"],windowsHide:true});
+      children.push(dialog);
+      let diagnostic="";
+      for(const stream of [dialog.stdout,dialog.stderr])stream.on("data",d=>{diagnostic+=d;});
+      return new Promise((ok,fail)=>{dialog.once("error",fail);dialog.once("exit",code=>code===0?ok(diagnostic.trim()):fail(new Error(diagnostic)));});
+    }
     try {
+      const clicks=async()=>{
+        console.log(await clickNative(title,choice));
+        if(nextDialog)console.log(await clickNative(nextDialog.title,nextDialog.choice));
+      };
       const [native,click]=await Promise.allSettled([
-        evaluate(targetUrl,`(async()=>{try{return {ok:true,value:await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})}}catch(error){return {ok:false,error:String(error)}}})()`,45000),
-        clicked,
+        evaluate(targetUrl,`(async()=>{try{return {ok:true,value:await window.__TAURI__.core.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})}}catch(error){return {ok:false,error:String(error)}}})()`,60000),
+        clicks(),
       ]);
       assert.equal(native.status,"fulfilled",String(native.reason));
       const value=native.value;
-      if(click.status!=="fulfilled") throw new Error("Native consent harness could not click the dialog. IPC outcome: "+JSON.stringify(value)+"; "+String(click.reason));
-      console.log(click.value);
-      if(choice==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
+      if(click.status!=="fulfilled")throw new Error("Native consent harness could not click the dialog. IPC outcome: "+JSON.stringify(value)+"; "+String(click.reason));
+      if((nextDialog?.choice??choice)==="OK"){assert.equal(value.ok,true,JSON.stringify(value));return value.value;}
       assert.equal(value.ok,false,"Native Cancel did not reject the command");
       assert.match(value.error,/cancelled|canceled|not enabled/i,"Native Cancel must return an actual cancellation error, not a CDP failure");
       return null;
-    } finally { if(dialog.exitCode===null)dialog.kill(); }
+    } finally {for(const dialog of children)if(dialog.exitCode===null)dialog.kill();}
   }
   const reject = async (cmd, args = {}, pattern = /disabled|not authorized|privacy/i) => {
     const result = await evaluate(targetUrl,
@@ -149,6 +156,11 @@ try {
     assert.equal(result.allowed, false, cmd + " unexpectedly allowed");
     assert.match(result.error, pattern, cmd + ": " + result.error);
   };
+  const reserveCloudArgs=async ({projectId,provider,purpose,source})=>({
+    token:await invoke("reserve_cloud_operation",{projectId,provider,purpose}),source
+  });
+  const beginCloud=async args=>invoke("begin_cloud_operation",await reserveCloudArgs(args),60000);
+  const cloudDialog=async (args,title,choice="OK")=>nativeDialog("begin_cloud_operation",await reserveCloudArgs(args),title,choice);
   for (const port of [httpPort, 12742]) {
     const response = await fetch("http://127.0.0.1:" + port + "/studio-import/health", {signal:AbortSignal.timeout(1000)}).catch(()=>null);
     assert.equal(response, null, "Unexpected app HTTP listener on port " + port);
@@ -186,7 +198,7 @@ try {
     await invoke("set_cloud_key",{provider,apiKey:"privacy-smoke-not-a-real-key"});
     assert.equal((await invoke("get_cloud_key",{provider})).isKeyConfigured,true);
     for (const projectId of [id,id2]) for(const purpose of ["transcription","credential-test"]) {
-      await reject("begin_cloud_operation",{projectId,provider,purpose});
+      await reject("reserve_cloud_operation",{projectId,provider,purpose});
     }
     await invoke("clear_cloud_key",{provider});
   }
@@ -253,13 +265,13 @@ try {
   assert.equal((await invoke("get_project_privacy",{projectId:id,provider:"openrouter"})).enabled,false);
   await invoke("set_cloud_key",{provider:"groq",apiKey:"privacy-smoke-not-a-real-key",remember:false});
   const operation={projectId:id,provider:"groq",purpose:"credential-test"};
-  await nativeDialog("begin_cloud_operation",operation,"Confirm cloud access","Cancel");
-  const revokedPermit=await nativeDialog("begin_cloud_operation",operation,"Confirm cloud access");
+  await cloudDialog(operation,"Confirm cloud access","Cancel");
+  const revokedPermit=await cloudDialog(operation,"Confirm cloud access");
   assert.equal(typeof revokedPermit.token,"string");assert.equal(revokedPermit.chunkCount,0);
   const suppressed=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
   assert.equal(suppressed.remind,false);
   await reject("cloud_validate_key",{token:revokedPermit.token});
-  const permit=await invoke("begin_cloud_operation",operation); // No dialog expected.
+  const permit=await beginCloud(operation); // No dialog expected.
   assert.equal(typeof permit.token,"string");
   const before=attempts.length;
   const result=await invoke("cloud_validate_key",{token:permit.token},15000).catch(()=>false);
@@ -274,31 +286,47 @@ try {
   wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);
   wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);
   wav.write("data",36);wav.writeUInt32LE(32000,40);
-  const ownName="transcribe-audio-"+randomUUID()+".wav", foreignName="transcribe-audio-"+randomUUID()+".wav";
+  const ownName="source-"+randomUUID()+".wav", foreignName="source-"+randomUUID()+".wav";
+  const paths=[];
   for (const [projectId,fileName] of [[id,ownName],[id2,foreignName]]) {
     await invoke("write_clipper_project_data_bytes",{projectId,fileName,contents:Array.from(wav)});
     const path=await invoke("get_clipper_project_data_file_path",{projectId,fileName});
     assert.deepEqual(await readFile(path),wav,"Native fixture bytes differ");
+    paths.push(path);
   }
   const audioOperation={...operation,purpose:"transcription"};
+  const source=(path)=>({path,startSec:0,endSec:1,isolateVocals:false});
   const beforeScope=attempts.length;
-  await reject("begin_cloud_operation",{...audioOperation,audioFileName:foreignName},/unavailable|not found|local media/i);
-  await reject("begin_cloud_operation",{...audioOperation,audioFileName:"../"+foreignName},/audio|path|invalid/i);
+  await reject("begin_cloud_operation",{token:randomUUID(),audioFileName:ownName},/not authorized/i);
+  await reject("begin_cloud_operation",await reserveCloudArgs(audioOperation),/original source/i);
+  await reject("begin_cloud_operation",await reserveCloudArgs({...audioOperation,source:source(paths[1])}),/another project|private/i);
+  const cancelledPreparation=await reserveCloudArgs({...audioOperation,source:source(paths[0])});
+  await reject("cloud_transcribe_chunk",{token:cancelledPreparation.token,model:"whisper-large-v3-turbo",chunkIndex:0},/not authorized/i);
+  await invoke("finish_cloud_operation",{token:cancelledPreparation.token});
+  await reject("begin_cloud_operation",cancelledPreparation,/cancelled|not authorized/i);
   assert.equal(attempts.length,beforeScope,"Invalid source attempted network access");
-  const scoped=await invoke("begin_cloud_operation",{...audioOperation,audioFileName:ownName});
+  await cloudDialog({...audioOperation,source:source(paths[0])},"Approve cloud source","Cancel");
+  const scoped=await cloudDialog({...audioOperation,source:source(paths[0])},"Approve cloud source");
   assert.equal(scoped.chunkCount,1);
   const beforeAudio=attempts.length;
   await reject("cloud_transcribe_chunk",{token:scoped.token,model:"whisper-large-v3-turbo",chunkIndex:0},/cloud request failed|HTTP/i);
   assert.ok(attempts.slice(beforeAudio).some(line=>line==="CONNECT api.groq.com:443 HTTP/1.1"),"Authorized native audio did not reach recording proxy");
   await reject("cloud_transcribe_chunk",{token:scoped.token,model:"whisper-large-v3-turbo",chunkIndex:0},/out of order|not authorized/i);
   await invoke("finish_cloud_operation",{token:scoped.token});
+  const unchanged=await beginCloud({...audioOperation,source:source(paths[0])});
+  await invoke("finish_cloud_operation",{token:unchanged.token});
+  const altered=Buffer.from(wav);altered.writeInt16LE(123,44);
+  await invoke("write_clipper_project_data_bytes",{projectId:id,fileName:ownName,contents:Array.from(altered)});
+  await cloudDialog({...audioOperation,source:source(paths[0])},"Approve cloud source","Cancel");
   await invoke("remove_clipper_project_data_dir",{projectId:id2});
   console.log("PASS native source ownership, traversal rejection, one-time audio chunk and authorized deny-proxy connection");
-  const permit2=await invoke("begin_cloud_operation",operation);
+  const permit2=await beginCloud(operation);
+  const reservedBeforeRevocation=await reserveCloudArgs({...audioOperation,source:source(paths[0])});
   const disabled=await invoke("set_project_privacy",{...grantArgs,enabled:false});
   assert.equal(disabled.enabled,false);assert.equal(disabled.remind,true);
   await reject("cloud_validate_key",{token:permit2.token});
-  await reject("begin_cloud_operation",operation);
+  await reject("begin_cloud_operation",reservedBeforeRevocation,/cancelled|not authorized/i);
+  await reject("reserve_cloud_operation",operation);
   const reenabled=await nativeDialog("set_project_privacy",{...grantArgs,remind:false},"Project privacy");
   assert.equal(reenabled.remind,true);
   await invoke("set_project_privacy",{...grantArgs,enabled:false});
