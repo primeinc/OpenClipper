@@ -78,7 +78,7 @@ Build and stage the companion binary from the same revision as the desktop app. 
 | Vite       | 7.x     |
 | TypeScript | 5.8.x   |
 
-Bundle identifier: `com.openclipper.privacy`
+Bundle identifier: `com.openclipper.app`
 
 ## Reframe engine
 
@@ -168,7 +168,7 @@ The full analysis retains candidate layouts, scores, and decision reasons. The a
 
 ## Models
 
-Download speech and vocals models from the setup screen or Settings. The normal desktop cache is `%LOCALAPPDATA%\com.openclipper.privacy\models\`.
+Download speech and vocals models from the setup screen or Settings. The normal desktop cache is `%LOCALAPPDATA%\com.openclipper.app\models\`.
 
 | Model | Directory name | Desktop lookup |
 | ----- | -------------- | -------------- |
@@ -217,7 +217,7 @@ You can point `OPEN_CLIPPER_ORT_DLL` at an existing compatible runtime DLL inste
 
 ## Contributing
 
-Report privacy-edition defects in this fork. Do not publish private project data, keys, or unreviewed diagnostic logs.
+Report defects in this Open Clipper fork. Do not publish private project data, keys, or unreviewed diagnostic logs.
 
 ## License
 

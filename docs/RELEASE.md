@@ -1,12 +1,12 @@
-# Privacy edition release and verification
+# Open Clipper release and verification
 
-This document describes how to prove and distribute a specific revision of the Windows `privacy-first` edition, not the regular upstream application or an OS-level no-egress sandbox.
+This document defines acceptance of the single Open Clipper Windows desktop application on `master`, retaining its original installed identity and data directory while removing the unwanted GrepCut vendor SaaS dependencies. It does not claim OS-level network isolation.
 
 ## Acceptance contract
 
 | Surface | Required evidence |
 | --- | --- |
-| Scope | PR targets only `privacy-first`; `master` and unrelated export-repair branches remain unchanged |
+| Scope | Integrate the privacy repairs into the one Open Clipper on `master`, retaining `com.openclipper.app`, PR #1 exports and PR #4 dependency fixes |
 | Frontend | Locked npm install, TypeScript, frontend tests, production build, module graph and CSP/vendor-boundary checks |
 | Windows | Locked Cargo resolution and unchanged Tauri manifest/lockfile; packaged desktop and MCP binaries; real native dialog and project/provider authorization tests |
 | Media | Real UI-driven rendering, independent picture identity/PTS check, local editing-package export |
@@ -47,8 +47,8 @@ Windows run [46845488184](https://github.com/primeinc/OpenClipper/actions/runs/4
 
 1. Pin exact PR head/base commit and its tree; verify complete CI, code/security reviews and all six original findings with source/test references.
 2. Resolve original review threads individually, preserving findings and corrective links. Never resolve solely because another PR has zero fresh findings.
-3. Merge with an expected-head constraint into `privacy-first`, then read back merged PR, destination SHA/tree and unchanged `master`.
-4. Preserve the historical `privacy-v26.11.7` tag. A repaired edition needs a **new** tag; when permanent distribution is required, publish an actual GitHub Release containing the verified ZIP. Never retarget an existing tag or portray an expiring Actions preview as a Release.
+3. Merge the exact tested, reviewed PR head into `master` with an expected-head constraint, then read back `master` SHA/tree, original app identity and absent vendor updater.
+4. Preserve historical tags. Publish a new tag and real GitHub Release for the verified unified application; never retarget old tags or call expiring Actions previews permanent releases.
 5. Update WI-751 with merged SHA, exact acceptance evidence, artifact digest, review reconciliation and bounded limitations. Read back persisted terminal state.
 
 See [PRIVACY.md](PRIVACY.md) for data flows, consent boundaries, WebView2 configuration, provenance and trust limitations.
@@ -77,4 +77,4 @@ On the exact candidate run the native tests `cloud_snapshot_limit_only_applies_t
 
 ### Intended privacy boundary
 
-This edition removes proprietary GrepCut/Studio telemetry, remote Studio launch/transfer, vendor account middleware, original vendor staging and automatic vendor updates. It preserves local editing, exports, diagnostics, transcription, optional model downloads and direct cloud providers with explicit project/provider opt-in. It does not claim Windows/WebView2 OS-wide network silence, require a cryptographic renderer-origin receipt, or demand a redundant second native picker. User-confirmed external publication relies on the selected project's held native export bytes, not GrepCut servers.
+Open Clipper removes proprietary GrepCut/Studio telemetry, remote Studio launch/transfer, vendor account middleware, original vendor staging and automatic vendor updates. It preserves local editing, exports, diagnostics, transcription, optional model downloads and direct cloud providers with explicit project/provider opt-in. It does not claim Windows/WebView2 OS-wide network silence, require a cryptographic renderer-origin receipt, or demand a redundant second native picker. User-confirmed external publication relies on the selected project's held native export bytes, not GrepCut servers.

@@ -23,7 +23,7 @@ export function ClipperTauriGate({ children }: ClipperTauriGateProps) {
             Clipper requires the desktop app
           </Text>
           <Text color={theme.text.distinct}>
-            GrepCut Clipper is available in the Tauri desktop build only. Open this project in the
+            Open Clipper is available in the Tauri desktop build only. Open this project in the
             desktop app to continue.
           </Text>
         </VStack>
