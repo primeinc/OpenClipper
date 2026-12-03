@@ -71,3 +71,15 @@ Locked build invariant: the privacy configuration disables `app.security.assetPr
 
 
 Cloud preparation cancellation uses a native-generated, project/provider/purpose/revision-bound reservation before work starts. The reservation is not an egress permit; only successful native confirmation and preparation promote that same token. Cancellation, revocation, and credential changes invalidate pending reservations and active permits. Hashing, FFmpeg packet/frame/sample processing, and the existing vocals-isolation cancellation flag cooperate to stop local work. Non-Windows anonymous snapshots are revalidated against the original path and full SHA-256 after source consent or the publication picker; a changed file requires a fresh approval. Windows holds a deny-write/delete file handle during source approval or publication selection.
+
+### In-flight cancellation and release proof
+
+Cloud operations reserve a native, revocable token **before** hashing, native FFmpeg extraction or optional vocals isolation. A reservation cannot perform egress. Cancellation, project revocation and credential changes invalidate it. The `privacy_inflight_native_audio_cancellation` test starts extraction of a real long-range WAV, waits until decoded samples have reached the output file, then cancels and requires a cancellation error. This is stronger than only testing a pre-cancelled token. It does not measure GPU vocals-isolation latency or establish behavior against a real external provider.
+
+The packaged Windows smoke verifies real native dialogs, default-off controls, denied and authorized attempts through a recording proxy with a positive control, project/provider separation, MCP revocation, local editing-package interchange and actual decoded frame identities/PTS. It is **not** full packet capture, a Linux/macOS production runtime acceptance, a successful live cloud/publication test or a personal workstation deployment. The release target is Windows. A provider's possession of credentials never implies consent.
+
+The six original PR #2 review findings must have individual corrective evidence before integration. Direct publication deliberately requires independent native user selection of exact file bytes, **not** an independently certified native render receipt. The editor's export record is untrusted. The user must verify the local file before approving irreversible external publication. See [RELEASE.md](RELEASE.md) for the release gate and evidence ledger.
+
+### Targeted Git newline policy
+
+`export_repository.rs` originally used CRLF; the follow-up changes only two connection parameter declarations. Preserve that file's original CRLF source encoding with a targeted `.gitattributes` `-text` rule instead of converting hundreds of unrelated lines. Pin `Cargo.toml` and `.gitattributes` to LF to prevent spurious Windows conversion warnings. This does not initiate repository-wide newline normalization.

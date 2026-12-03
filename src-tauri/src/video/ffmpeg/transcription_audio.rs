@@ -126,4 +126,58 @@ mod privacy_tests{
         assert!(samples[..4000].iter().all(|&v|v==17));
         assert!(samples[4000..].iter().all(|&v|v== -29));
     }
+
+    #[test]
+    fn privacy_inflight_native_audio_cancellation() {
+        use std::io::Write;
+        use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+        use std::time::{Duration,Instant};
+        // Sparse, valid 40-minute PCM16 WAV: no large checked-in or in-memory fixture.
+        let dir=tempfile::tempdir().unwrap();
+        let source=dir.path().join("long.wav");
+        let output=dir.path().join("partial.wav");
+        let bytes=16_000u32*60*40*2;
+        let mut header=[0u8;44];
+        header[0..4].copy_from_slice(b"RIFF");
+        header[4..8].copy_from_slice(&(36+bytes).to_le_bytes());
+        header[8..16].copy_from_slice(b"WAVEfmt ");
+        header[16..20].copy_from_slice(&16u32.to_le_bytes());
+        header[20..22].copy_from_slice(&1u16.to_le_bytes());
+        header[22..24].copy_from_slice(&1u16.to_le_bytes());
+        header[24..28].copy_from_slice(&16_000u32.to_le_bytes());
+        header[28..32].copy_from_slice(&32_000u32.to_le_bytes());
+        header[32..34].copy_from_slice(&2u16.to_le_bytes());
+        header[34..36].copy_from_slice(&16u16.to_le_bytes());
+        header[36..40].copy_from_slice(b"data");
+        header[40..44].copy_from_slice(&bytes.to_le_bytes());
+        {
+            let mut file=std::fs::File::create(&source).unwrap();
+            file.write_all(&header).unwrap();
+            file.set_len(44+u64::from(bytes)).unwrap();
+        }
+        let flag=Arc::new(AtomicBool::new(false));
+        let worker_flag=flag.clone();
+        let worker=std::thread::spawn({
+            let source=source.clone();
+            let output=output.clone();
+            move||super::extract(std::fs::File::open(source).unwrap(),Some("long.wav"),0.0,2400.0,&output,Some(&worker_flag))
+        });
+        // File existence is insufficient: wait for PCM already written to disk.
+        let deadline=Instant::now()+Duration::from_secs(15);
+        let mut streamed=false;
+        while Instant::now()<deadline {
+            if std::fs::metadata(&output).is_ok_and(|m|m.len()>65_536) {
+                streamed=true;
+                break;
+            }
+            if worker.is_finished(){break;}
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let was_running=!worker.is_finished();
+        flag.store(true,Ordering::Release);
+        let result=worker.join().unwrap();
+        assert!(streamed&&was_running,"Extraction never reached in-flight cancellation: {result:?}");
+        assert!(result.unwrap_err().contains("cancelled"),"Running extraction ignored cancellation");
+    }
+
 }

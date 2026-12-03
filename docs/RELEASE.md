@@ -1,0 +1,54 @@
+# Privacy edition release and verification
+
+This document describes how to prove and distribute a specific revision of the Windows `privacy-first` edition, not the regular upstream application or an OS-level no-egress sandbox.
+
+## Acceptance contract
+
+| Surface | Required evidence |
+| --- | --- |
+| Scope | PR targets only `privacy-first`; `master` and unrelated export-repair branches remain unchanged |
+| Frontend | Locked npm install, TypeScript, frontend tests, production build, module graph and CSP/vendor-boundary checks |
+| Windows | Locked Cargo resolution and unchanged Tauri manifest/lockfile; packaged desktop and MCP binaries; real native dialog and project/provider authorization tests |
+| Media | Real UI-driven rendering, independent picture identity/PTS check, local editing-package export |
+| Privacy | Denied default behavior, positive proxy control, project/provider separation, native source binding and file-picker authorization, cancellation and revocation |
+| Review | Code and security review completed against the exact accepted head; original six PR #2 security findings individually reconciled |
+| Delivery | Independently downloaded ZIP and executable SHA-256, embedded source revision, runtime DLLs, model manifests and license |
+| Integration | PR merged with expected-head check; read back destination tree, version reference and WI-751 status |
+
+A green frontend check alone is not release acceptance. If code or tests change, recompute the exact-head CI and review evidence. Do not merge a pending review or an unverified candidate.
+
+## Verify the Windows package
+
+Select a successful run of [Privacy native Windows build](https://github.com/primeinc/OpenClipper/actions/workflows/privacy-native.yml) for the **intended SHA**, not simply the newest run. Download `OpenClipper-privacy-native-preview`; Actions previews expire and Windows executables are unsigned. Record its published ZIP digest and executable digest from the same workflow and verify the actual downloaded bytes.
+
+```powershell
+Get-FileHash .\OpenClipper-privacy-native-preview.zip -Algorithm SHA256
+Expand-Archive .\OpenClipper-privacy-native-preview.zip .\verified-openclipper
+Get-Content .\verified-openclipper\source-revision.txt
+Get-FileHash .\verified-openclipper\open-clipper.exe -Algorithm SHA256
+Get-FileHash .\verified-openclipper\open-clipper-mcp.exe -Algorithm SHA256
+```
+
+Check that `open-clipper.exe`, `open-clipper-mcp.exe`, `sherpa-onnx-c-api.dll`, `onnxruntime.dll`, `onnxruntime_ort.dll`, `DirectML.dll`, the bundled vision models, `LICENSE` and `source-revision.txt` exist. Archive integrity and hashes do not substitute for code review and runtime execution.
+
+### Historical baseline, not an approval for later commits
+
+Windows run [46845488184](https://github.com/primeinc/OpenClipper/actions/runs/46845488184) and frontend run [46845488124](https://github.com/primeinc/OpenClipper/actions/runs/46845488124) verified `e55b9d5fc3555ff9a032a3cab2411b8ef786161a` on December 2, 2026. I independently downloaded artifact [15587071947](https://github.com/primeinc/OpenClipper/actions/runs/46845488184/artifacts/15587071947), verified ZIP integrity, the embedded revision and required components. ZIP SHA-256: `30df17585d9c8bad4f9a794df5e9a079a53adb0844cd749e807e19838fb644b0`. EXE SHA-256: `aa30182e20aa034c4d29a39d87c777dd6440353f9f840d6ae6186247b96e0126`. That artifact expires December 9, 2026; these digests **do not** approve any subsequent source change.
+
+## Proof limits and negative controls
+
+- The recording deny proxy must first prove it observes a deliberate local test connection. Its absence of application/provider attempts then applies only to the observation window, not the whole OS. SmartScreen, WebView2 and Windows telemetry are independent.
+- `privacy_inflight_native_audio_cancellation` must start a real FFmpeg extraction, observe actual streamed PCM, set cancellation and require a cancellation error. A pre-cancelled test is not a substitute. This does not establish GPU cancellation time or live external transfer behavior.
+- Cross-project sources, same-sized file substitutions, revoked grants and forged native IPC must be rejected. Direct publication uses user-selected exact bytes, **not** an independently proven renderer-origin receipt.
+- Windows is the supported verification target in this runbook; test the `cfg(not(windows))` snapshot implementation in a real production runtime before claiming Linux/macOS support.
+- No live OAuth publication, updater installation, signed installer, or deployment on the user's workstation is asserted by the CI results.
+
+## Integration and closure
+
+1. Pin exact PR head/base commit and its tree; verify complete CI, code/security reviews and all six original findings with source/test references.
+2. Resolve original review threads individually, preserving findings and corrective links. Never resolve solely because another PR has zero fresh findings.
+3. Merge with an expected-head constraint into `privacy-first`, then read back merged PR, destination SHA/tree and unchanged `master`.
+4. Preserve the historical `privacy-v26.11.7` tag. A repaired edition needs a **new** tag; when permanent distribution is required, publish an actual GitHub Release containing the verified ZIP. Never retarget an existing tag or portray an expiring Actions preview as a Release.
+5. Update WI-751 with merged SHA, exact acceptance evidence, artifact digest, review reconciliation and bounded limitations. Read back persisted terminal state.
+
+See [PRIVACY.md](PRIVACY.md) for data flows, consent boundaries, WebView2 configuration, provenance and trust limitations.
