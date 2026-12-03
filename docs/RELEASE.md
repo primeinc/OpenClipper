@@ -62,3 +62,7 @@ Inspect the current native tests for observed session-cache contention, cancella
 ### Additional negative acceptance controls
 
 Native cloud IPC must reject a forged `endSec` whose interval exceeds ten minutes, and FFmpeg must reject an end timestamp exceeding the actual source duration without generating padding files. The vocals-model SHA verifier must check revocation while hashing, not only after hashing. An idle promoted permit must be removed by its scheduled 7200-second expiration task, not solely by a future command. These controls are distinct from checks proving that explicit cancellation and revocation work when a client is present.
+
+### Enforced resource ceilings and unattended preparation cleanup
+
+Native source range validation is conditional: unisolated cloud transcription permits at most ten minutes, while optional in-memory vocals isolation permits at most thirty seconds and only one isolator can hold heavyweight inference buffers at once. A first-operation-owned periodic sweeper (30-second cadence) cleans expired preparation reservations and promoted audio without creating a separate timer for every permit. Each native approval is awaited for at most five minutes; a timed-out consent cannot keep the source snapshot or prepared audio alive in the caller. The operating-system dialog may remain displayed separately; never treat such an orphaned dialog as a valid later consent.

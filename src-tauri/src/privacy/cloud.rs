@@ -6,7 +6,7 @@ use serde::{Deserialize,Serialize};
 use sea_orm::DatabaseConnection;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
-use std::{fs::File, io::{BufReader, Cursor}, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
+use std::{fs::File, io::{BufReader, Cursor}, path::Path, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio_util::sync::CancellationToken;
 use reqwest::multipart::{Form, Part};
@@ -15,6 +15,7 @@ const MAX_AUDIO: usize = 25 * 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 16_000;
 const CHUNK_SAMPLES: u32 = SAMPLE_RATE * 300;
+static ISOLATION_SLOT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
 // Native owns the authorized file handle, sample boundaries and upload bytes.
 // The renderer cannot substitute a path or an arbitrary payload after consent.
@@ -116,6 +117,49 @@ async fn reserve_preparation(db:&DatabaseConnection,active:&mut ActivePermission
         cancelled:Arc::new(AtomicBool::new(false)),expires:Instant::now()+Duration::from_secs(7200),claimed:false});
     Ok(token)
 }
+// One bounded maintenance worker for the desktop process, not one two-hour
+// sleeper per permit. Also expires private snapshots during native dialogs.
+fn ensure_expiry_sweeper(app: &AppHandle, state: &PrivacyState) {
+    if state.1.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let state = app.state::<PrivacyState>();
+                let mut active = state.0.lock().await;
+                let now = Instant::now();
+                active.preparations.retain(|_, p| {
+                    if p.expires<=now || p.cancelled.load(Ordering::Acquire) {
+                        p.cancelled.store(true, Ordering::Release);
+                        false
+                    } else { true }
+                });
+                active.cloud.retain(|_, op| {
+                    if op.expires<=now || op.cancel.is_cancelled() {
+                        op.cancel.cancel();
+                        false
+                    } else { true }
+                });
+            }
+        });
+    }
+}
+
+fn validate_cloud_source_range(source: &CloudSource) -> Result<(), String> {
+    let requested = source.end_sec-source.start_sec;
+    let limit = if source.isolate_vocals { 30.0 } else { 600.0 };
+    if !source.start_sec.is_finite() || !source.end_sec.is_finite() ||
+        source.start_sec<0.0 || requested<=0.0 || requested>limit {
+        return Err(if source.isolate_vocals {
+            "Cloud vocals isolation range must be 30 seconds or less"
+        } else {
+            "Cloud transcription range must be 10 minutes or less"
+        }.into());
+    }
+    Ok(())
+}
+
 fn claim_preparation(active:&mut ActivePermissions,token:&str)->Result<Preparation,String>{
     let preparation=active.preparations.get_mut(token).ok_or("Cloud preparation is not authorized or was cancelled")?;
     preparation.check()?;
@@ -124,7 +168,8 @@ fn claim_preparation(active:&mut ActivePermissions,token:&str)->Result<Preparati
     Ok(preparation.clone())
 }
 #[tauri::command]
-pub async fn reserve_cloud_operation(db:State<'_,LocalDb>,state:State<'_,PrivacyState>,project_id:String,provider:String,purpose:String)->Result<String,String>{
+pub async fn reserve_cloud_operation(app:AppHandle, db:State<'_,LocalDb>,state:State<'_,PrivacyState>,project_id:String,provider:String,purpose:String)->Result<String,String>{
+    ensure_expiry_sweeper(&app,&state);
     let mut active=state.0.lock().await;
     reserve_preparation(&db.database,&mut active,project_id,provider,purpose).await
 }
@@ -229,7 +274,6 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     let provider=preparation.provider.clone();
     let purpose=preparation.purpose.clone();
     let permission=preparation.permission.clone();
-    let expiry_app=app.clone();
     let (audio_url, key_url) = endpoints(&provider)?;
     let (destination, payload) = match purpose.as_str() {
         "transcription" => (audio_url, "Selected project audio, model choice, API key and request metadata"),
@@ -247,13 +291,9 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     let (audio,identity)=match purpose.as_str(){
         "transcription"=>{
             let source=source.ok_or("Select an original source for native preparation")?;
-            // An IPC caller can forge start/end. Reject unrealistic or
-            // extremely memory-intensive intervals before hashing or decoding.
-            let requested=source.end_sec-source.start_sec;
-            if !source.start_sec.is_finite()||!source.end_sec.is_finite()||
-                source.start_sec<0.0||requested<=0.0||requested>600.0 {
-                return Err("Cloud transcription range must be 10 minutes or less".into());
-            }
+            // Isolated audio creates several full-length 44.1 kHz buffers,
+            // so its native limit is intentionally much smaller.
+            validate_cloud_source_range(&source)?;
             let source_app=app.clone();let source_project=project_id.clone();let path=source.path.clone();
             let cancelled=preparation.cancelled.clone();
             let media=tauri::async_runtime::spawn_blocking(move||{
@@ -266,14 +306,34 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
             if !approved{
                 let message=format!("Authorize this exact original source for cloud transcription?\n\nProject: {}\nProvider: {}\nLocal file: {}\nSHA-256: {}\n\nSelected audio ranges from this file may be uploaded under this project's provider grant. A different path or changed bytes requires new source approval even if reminders are off. Verify the original file before accepting.",project_id,provider,super::dialog_field(&identity.path.to_string_lossy(),1024),identity.digest);
                 let dialog=app.clone();
-                let accepted=tauri::async_runtime::spawn_blocking(move||dialog.dialog().message(message).title("Approve cloud source").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Source confirmation failed")?;
+                // Stop holding an anonymous source snapshot if the user leaves
+                // a native dialog unanswered, even when the renderer disappears.
+                let accepted=tokio::time::timeout(Duration::from_secs(300),
+                    tauri::async_runtime::spawn_blocking(move||dialog.dialog().message(message).title("Approve cloud source").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show())
+                ).await.map_err(|_|"Source confirmation timed out")?.map_err(|_|"Source confirmation failed")?;
                 if !accepted{return Err("Cloud source approval cancelled".into());}
             }
             preparation.check()?;
             if get_permission(db,&project_id,&provider).await?!=permission{return Err("Cloud permission changed. Start again.".into());}
+            // One isolation worker may own heavyweight STFT/ORT buffers.
+            // A revoked preparation leaves the bounded wait promptly.
+            let isolation_slot=if source.isolate_vocals {
+                let slots=ISOLATION_SLOT.get_or_init(||Arc::new(tokio::sync::Semaphore::new(1))).clone();
+                let permit=loop {
+                    preparation.check()?;
+                    match slots.clone().try_acquire_owned() {
+                        Ok(permit)=>break permit,
+                        Err(tokio::sync::TryAcquireError::NoPermits)=>{
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        },
+                        Err(_)=>return Err("Vocals isolation queue unavailable".into()),
+                    }
+                };
+                Some(permit)
+            }else{None};
             let prep_app=app.clone();
             let cancelled=preparation.cancelled.clone();
-            let audio=tauri::async_runtime::spawn_blocking(move||{
+            let audio_result=tauri::async_runtime::spawn_blocking(move||{
                 super::media_source::check_cancelled(Some(&cancelled))?;
                 // An anonymous copy is not a lock on the original path. Check
                 // the selected path immediately after source consent.
@@ -295,7 +355,9 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
                 }else{wav};
                 super::media_source::check_cancelled(Some(&cancelled))?;
                 CloudAudio::open_native(&selected,Some(dir))
-            }).await.map_err(|e|e.to_string())??;
+            }).await.map_err(|e|e.to_string());
+            drop(isolation_slot);
+            let audio=audio_result??;
             (Some(audio),Some(identity))
         }
         "credential-test" if source.is_none()=>(None,None),
@@ -308,10 +370,12 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     // No request, including a credential test, may run without a native permit.
     if permission.remind {
         let message = format!("{payload} from project {project_id} will be sent to {destination}.{audio_detail}{routing} The provider may retain data and charge for usage under its own terms. Continue?");
-        let accepted = tauri::async_runtime::spawn_blocking(move || {
-            app.dialog().message(message).title("Confirm cloud access")
-                .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
-        }).await.map_err(|_| "Privacy confirmation failed".to_string())?;
+        let accepted = tokio::time::timeout(Duration::from_secs(300),
+            tauri::async_runtime::spawn_blocking(move || {
+                app.dialog().message(message).title("Confirm cloud access")
+                    .kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancel).blocking_show()
+            })
+        ).await.map_err(|_|"Privacy confirmation timed out")?.map_err(|_| "Privacy confirmation failed".to_string())?;
         if !accepted { return Err("Cloud access cancelled".into()); }
     }
     let mut active = state.0.lock().await;
@@ -321,18 +385,7 @@ async fn prepare_cloud_operation(app:AppHandle,db:&DatabaseConnection,state:&Pri
     let token = register_operation(db, &mut active, project_id, provider, purpose, permission, audio, token.to_owned()).await?;
     active.preparations.remove(&token);
     if let Some(identity)=identity{active.cloud_sources.insert(source_key,identity);}
-    // Expiry must release private audio even if the renderer dies without
-    // issuing another command. At most 128 live permits are allowed.
-    let expiration_token=token.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(7200)).await;
-        use tauri::Manager;
-        let state=expiry_app.state::<PrivacyState>();
-        let mut guard=state.0.lock().await;
-        let expired=guard.cloud.get(&expiration_token)
-            .is_some_and(|op|op.expires<=Instant::now());
-        if expired{guard.cancel_cloud(&expiration_token);}
-    });
+    // A single native sweeper, started before preparation, owns expiry cleanup.
     Ok(OperationGrant {token,chunk_count})
 }
 
@@ -526,6 +579,21 @@ mod tests {
         assert!(source.read_chunk(0,&cancel).is_err());
         drop(source); std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn privacy_source_ranges_bound_memory_by_isolation_mode() {
+        let mut source=CloudSource{path:"fixture.wav".into(),start_sec:0.0,end_sec:600.0,isolate_vocals:false};
+        validate_cloud_source_range(&source).unwrap();
+        source.end_sec=601.0;
+        assert!(validate_cloud_source_range(&source).is_err());
+        source.isolate_vocals=true;
+        source.end_sec=30.0;
+        validate_cloud_source_range(&source).unwrap();
+        source.end_sec=30.01;
+        assert!(validate_cloud_source_range(&source).is_err());
+        source.end_sec=f64::INFINITY;
+        assert!(validate_cloud_source_range(&source).is_err());
+    }
+
     #[test]
     fn endpoint_and_model_allowlist() {
         assert!(endpoints("https://elsewhere.invalid").is_err());

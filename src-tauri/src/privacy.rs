@@ -178,7 +178,7 @@ async fn persist_permission(db: &impl ConnectionTrait, project_id: &str, provide
 }
 
 #[derive(Default)]
-pub struct PrivacyState(tokio::sync::Mutex<ActivePermissions>);
+pub struct PrivacyState(tokio::sync::Mutex<ActivePermissions>, AtomicBool);
 
 #[derive(Default)]
 struct ActivePermissions {
