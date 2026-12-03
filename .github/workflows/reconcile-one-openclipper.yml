@@ -79,6 +79,14 @@ jobs:
           pkg['dependencies']['zod'] = '4.6.7'
           pkg['devDependencies']['vitest'] = '5.1.2'
           package.write_text(json.dumps(pkg, indent=2) + '\n')
+          report = Path('src/features/clipper/shared/render-failure-report.util.ts')
+          report_src = report.read_text()
+          report_src = report_src.replace('import type { ClipperQualityPreset, ClipperResolutionCap }', 'import type { ClipperCodecAcceleration, ClipperQualityPreset, ClipperResolutionCap }')
+          report_src = report_src.replace('sample?: { width: number; height: number };', 'sample?: { width: number; height: number; path?: "direct" | "canvas" };')
+          report_src = report_src.replace('  sourceKind?: "native-path" | "blob";', '  sourceKind?: "native-path" | "blob";\\n  videoDecoder?: "native-ffmpeg" | "webcodecs";')
+          report_src = report_src.replace('  encoder?: VideoEncoderConfig;', '  encoder?: VideoEncoderConfig;\\n  codecPreferences?: { decode: ClipperCodecAcceleration; requestedEncode: ClipperCodecAcceleration; selectedEncode: ClipperCodecAcceleration };')
+          assert 'codecPreferences?:' in report_src
+          report.write_text(report_src)
           readme = Path('README.md')
           s = readme.read_text()
           s = s.replace('# Open Clipper Privacy', '# Open Clipper', 1)
@@ -90,7 +98,7 @@ jobs:
           assert 'ExportFrameStreams::default()' in bootstrap.read_text()
           assert 'api.grepcut.com' not in cfgpath.read_text()
           PY
-          git add README.md package.json src-tauri/tauri.conf.json src-tauri/src/app/bootstrap.rs
+          git add README.md package.json src-tauri/tauri.conf.json src-tauri/src/app/bootstrap.rs src/features/clipper/shared/render-failure-report.util.ts
           test -z "$(git ls-files -u)"
           test -z "$(git ls-files -u)"
       - name: Regenerate lockfile with master security versions
