@@ -1,10 +1,15 @@
 name: Privacy native Windows build
 on:
   workflow_dispatch:
+    inputs:
+      app_ref:
+        description: "Build and visually check this commit instead of the workflow's own (for example master as the control); the privacy smoke and native tests then run only for the workflow's own commit"
+        required: false
+        default: ""
   push:
     branches: [privacy-first, 'privacy/**']
 concurrency:
-  group: privacy-native-${{ github.ref }}
+  group: privacy-native-${{ github.ref }}-${{ inputs.app_ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -16,6 +21,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: ${{ inputs.app_ref || github.sha }}
       - name: Verify locked native dependency resolution before expensive builds
         working-directory: src-tauri
         shell: bash
@@ -70,6 +76,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: ${{ inputs.app_ref || github.sha }}
+      # the visual startup probe always comes from the workflow's own commit, whichever app it checks
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: harness
+          sparse-checkout: |
+            scripts/probe-visual-startup.mjs
+            scripts/visual-window.ps1
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: "24"
@@ -223,6 +239,20 @@ jobs:
           git rev-parse HEAD > "$out/source-revision.txt"
           Get-FileHash "$out/open-clipper.exe" -Algorithm SHA256 | Format-List
           "PREVIEW_OUTPUT=$out" >> $env:GITHUB_ENV
+      # first launch on this runner, so the profile is clean: the window, the page, an OS capture and an OS click
+      - name: Visual startup on a clean profile (mo WI-751 AC3)
+        id: visual
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          node harness/scripts/probe-visual-startup.mjs "$env:PREVIEW_OUTPUT/open-clipper.exe" "$env:RUNNER_TEMP/visual-startup"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: OpenClipper-visual-startup-${{ inputs.app_ref || github.sha }}
+          path: ${{ runner.temp }}/visual-startup
+          if-no-files-found: warn
       - name: Ensure FFmpeg is available
         id: ffmpeg
         shell: pwsh
@@ -244,6 +274,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise packaged privacy boundaries through real native IPC and stdio
         id: privacy-smoke
+        if: ${{ inputs.app_ref == '' || inputs.app_ref == null }}
         run: node scripts/smoke-privacy-desktop.mjs "$env:PREVIEW_OUTPUT" "$env:GITHUB_SHA"
       - name: Run native privacy contract and local input tests
         if: ${{ !cancelled() && (steps.privacy-smoke.outcome == 'success' || steps.privacy-smoke.outcome == 'failure') }}
@@ -276,6 +307,10 @@ jobs:
           path: ${{ env.PREVIEW_OUTPUT }}
           if-no-files-found: error
           retention-days: 7
+      - name: Fail when the visual startup failed
+        if: ${{ !cancelled() && steps.visual.outcome == 'failure' }}
+        shell: pwsh
+        run: throw "Visual startup acceptance failed; its checks are in the OpenClipper-visual-startup artifact"
 # Verify actual local render, native interchange, consent dialogs and runtime egress; publish only after tests.
 
 # Revocation race, benchmark epoch and publication cancellation smoke coverage.
