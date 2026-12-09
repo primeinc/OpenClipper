@@ -60,6 +60,7 @@ fn read_identity(file:&mut File,path:PathBuf,mut destination:Option<&mut File>,c
     if size==0{return Err("Source is empty".into());}
     Ok(Identity{path,digest:format!("{:x}",digest.finalize()),size})
 }
+#[cfg(test)]
 pub(super) fn snapshot(path:PathBuf)->Result<NativeMedia,String>{
     snapshot_cancellable(path,None)
 }
