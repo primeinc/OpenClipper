@@ -24,15 +24,12 @@ async function freePort() {
   return port;
 }
 const profile = await mkdtemp(join(tmpdir(), "clipper-webview-smoke-"));
-const httpPort = await freePort();
-let debugPort = await freePort();
-while (debugPort === httpPort) debugPort = await freePort();
+const debugPort = await freePort();
 const app = spawn(join(dir, "open-clipper.exe"), [], {
   cwd: dir,
   windowsHide: false,
   env: {
     ...process.env,
-    OPEN_CLIPPER_MCP_PORT: String(httpPort),
     WEBVIEW2_USER_DATA_FOLDER: profile,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + debugPort,
   },
@@ -84,11 +81,8 @@ async function evaluate(url, expression) {
   return (await command(url, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value;
 }
 try {
-  await poll("Native HTTP server", async () => {
-    const r = await fetch("http://127.0.0.1:" + httpPort + "/studio-import/health", { signal: AbortSignal.timeout(2000) });
-    return r.ok && (await r.text()).trim() === "ok";
-  });
-  console.log("PASS packaged native HTTP health");
+  // the app opens no HTTP listener by default (scripts/smoke-privacy-desktop.mjs asserts it); readiness is the
+  // rendered window answering native IPC
   const targetUrl = await poll("Rendered Tauri window and native IPC", async () => {
     const r = await fetch("http://127.0.0.1:" + debugPort + "/json/list", { signal: AbortSignal.timeout(2000) });
     const targets = await r.json();
