@@ -5,7 +5,7 @@
 //     visible controls, the CSP the app is served with, and the CSP violations the console reports on a reload;
 //   - the main window from Win32 (scripts/visual-window.ps1): visible, its rect against the screen's working area;
 //   - an OS capture of the screen with pixel statistics of the window and of the target control, independent of CDP;
-//   - an OS mouse click on the control and whether the route or the page changed.
+//   - an OS mouse click on the nav's Settings tab, and whether that tab became the pressed one.
 // Each wait blocks on an event (the browser's DevToolsActivePort file, CDP's Target.targetCreated and
 // Page.loadEventFired, a MutationObserver in the page) and is bounded by an AbortSignal deadline. Every check is
 // recorded with its evidence; the run passes only when all pass. Outbound traffic goes to a local proxy that refuses it.
@@ -120,7 +120,8 @@ async function evaluate(expression, ms = 20000) {
 const isApp = (url) => { try { return new URL(url).hostname === "tauri.localhost"; } catch { return false; } };
 
 // the page's own view: overlay, viewport, styles, controls. target is the control the click goes to: the Settings tab
-// of the nav, which changes the route when pressed and nothing else does
+// of the home nav (src/features/clipper/components/clipper-home-nav-toggle.component.tsx), a button whose
+// aria-pressed is true only for the selected tab and which changes only through its own onClick
 const pageState = function () {
   const root = document.getElementById("root");
   const shell = document.getElementById("open-clipper-boot-shell");
@@ -149,6 +150,7 @@ const pageState = function () {
     stylesheets: sheets, styleElements, body: { background: getComputedStyle(document.body).backgroundColor, font: getComputedStyle(document.body).fontFamily },
     centerElement: center ? `${center.tagName}.${String(center.className).slice(0, 80)}` : null,
     shownControls: shown.length, controls: shown.slice(0, 16), target: named ?? null,
+    pressed: [...(root?.querySelectorAll('button[aria-pressed="true"]') ?? [])].map((e) => (e.innerText || "").trim()),
     metaCsp: [...document.querySelectorAll("meta[http-equiv=Content-Security-Policy i]")].map((m) => m.content),
   };
 };
@@ -169,8 +171,9 @@ const inPageUntil = (cond, ms, arg) => `new Promise((resolve) => {
   test();
 })`;
 const ready = (s) => !s.overlay.present && s.shownControls > 0 && s.viewport.w > 0 && s.viewport.h > 0;
-// the route: content the page loads by itself after startup never counts as the click's effect
-const changed = (s, before) => s.path !== before.path;
+// the Settings tab became the pressed one: content the page loads by itself after startup never counts as the
+// click's effect
+const changed = (s, before) => s.pressed.includes("Settings") && !before.pressed.includes("Settings");
 
 try {
   // 1. the page, through CDP
@@ -233,17 +236,17 @@ try {
       proof.controlCapture = { rect: ctl, ...win32("capture", ["-Out", join(out, "ui-screen-control.png"), "-X", ctl.x, "-Y", ctl.y, "-Width", ctl.w, "-Height", ctl.h]) };
       check("target control is drawn on screen", proof.controlCapture.colours >= 2 && proof.controlCapture.share < 0.99, proof.controlCapture);
 
-      // 4. an OS click on the Settings tab; the route must change
-      const before = { path: now.path };
+      // 4. an OS click on the Settings tab; it must become the pressed tab
+      const before = { path: now.path, pressed: now.pressed };
       proof.click = { target: t, at: { x: ctl.x + Math.round(ctl.w / 2), y: ctl.y + Math.round(ctl.h / 2) }, before };
       const watching = evaluate(inPageUntil(changed, 15000, before), 30000);
       win32("click", ["-ProcessId", app.pid, "-X", proof.click.at.x, "-Y", proof.click.at.y]);
       const after = await watching;
-      proof.click.after = { met: after.met, path: after.state.path, text: after.state.rootText.slice(0, 200) };
-      check("OS click on Settings changes the route", after.met, proof.click);
+      proof.click.after = { met: after.met, path: after.state.path, pressed: after.state.pressed, text: after.state.rootText.slice(0, 200) };
+      check("OS click selects the Settings tab", after.met, proof.click);
     } else {
       check("target control is drawn on screen", false, { reason: "no visible Settings tab", controls: now.controls.map((c) => c.text) });
-      check("OS click on Settings changes the route", false, "no visible Settings tab to click");
+      check("OS click selects the Settings tab", false, "no visible Settings tab to click");
     }
   }
   const shot = await page("Page.captureScreenshot", { format: "png", fromSurface: true });
