@@ -382,7 +382,9 @@ export async function verifyDesktopExport({ evaluate, poll, screenshot, director
     const results = [];
     for (const record of persisted) {
       const destination = join(directory, id + "-" + record.formatId + ".mp4");
-      await invoke("copy_clipper_export_file", { projectId: id, fileName: record.fileName, destinationPath: destination });
+      // the persisted export's own bytes, read from the project's exports folder: copy_clipper_export_file asks the
+      // person to confirm in a native dialog, which scripts/smoke-privacy-local-export.mjs drives
+      await copyFile(join(exportDir, record.fileName), destination);
       let actual, expectedIds, expectedPts;
       if (vision) {
         actual = assertSubjectFollow(destination, frameCount, mode + " " + record.formatId);
