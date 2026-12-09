@@ -1,6 +1,4 @@
-import { stageManifestForStudioImport } from "./stage-studio-import.util";
 import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ClipperGeneratedClip } from "../../engine/segmentation";
 import type { ClipperFrameContext } from "../../engine/types/render.types";
 import { resolveCaptionPreset } from "../captions/caption-presets.util";
@@ -15,19 +13,15 @@ import {
 } from "../../shared/formats.util";
 import type { FrameEffectSize } from "../media/video-frame-effect.util";
 import type { ClipperSettings } from "../../settings/settings.util";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { isTauri } from "../../../../shared/utils/platform.util";
 import { appToast } from "../../../../shared/utils/toast.service";
-import { openExternalAuthUrl } from "../../../../shared/utils/desktop-auth.util";
-import {
-  CLIPPER_STUDIO_IMPORT_MANIFEST_FILE,
-} from "../../platform/native-source.util";
 import {
   extractClipperStudioClip,
   extractClipperStudioThumbnails,
   type ClipperStudioClipCut,
   type ClipperStudioClipRange,
 } from "../../persistence/project-data-files.util";
-import { clipperWarn } from "../../shared/logger.util";
 import {
   CLIPPER_STUDIO_IMPORT_VERSION,
   type ClipperStudioImport,
@@ -35,7 +29,7 @@ import {
 import { sampleStudioFrameTrack } from "./sample-studio-frame-track.util";
 import { rebaseStudioFrameTrack } from "./simplify-studio-frame-track.util";
 
-export const DEFAULT_STUDIO_IMPORT_MANIFEST_NAME = CLIPPER_STUDIO_IMPORT_MANIFEST_FILE;
+export const DEFAULT_STUDIO_IMPORT_MANIFEST_NAME = "clipper-edit-package.json";
 
 function resolvePrimaryFormat(
   settings: ClipperSettings,
@@ -153,62 +147,6 @@ export function downloadClipperStudioImportJson(
   window.setTimeout(() => URL.revokeObjectURL(url), 2_000);
 }
 
-export function getStudioBaseUrl(): string {
-  const fromEnv = (import.meta as ImportMeta & { env?: Record<string, string> })
-    .env?.VITE_STUDIO_URL;
-  return (fromEnv && fromEnv.trim()) || "https://localhost:5173";
-}
-
-const DEFAULT_CLIPPER_LOCAL_HTTP_PORT = 12742;
-
-async function resolveClipperLocalHttpPort(): Promise<number> {
-  if (!isTauri()) return DEFAULT_CLIPPER_LOCAL_HTTP_PORT;
-  const port = await invoke<number>("get_open_clipper_local_http_port");
-  if (!Number.isFinite(port) || port <= 0) throw new Error("Local HTTP server returned an invalid port.");
-  return port;
-}
-
-export function buildStudioImportUrl(
-  manifest: ClipperStudioImport,
-  options?: { projectId?: string; clipperPort?: number },
-): string {
-  const base = getStudioBaseUrl().replace(/\/+$/, "");
-  const params = new URLSearchParams({
-    clipperImport: "1",
-    manifest: manifest.manifestFileName,
-    videoHint: manifest.sourceVideoFileName,
-    formatId: manifest.formatId,
-    aspect: `${manifest.width}x${manifest.height}`,
-  });
-  const id = options?.projectId?.trim();
-  if (id) {
-    params.set("projectId", id);
-  }
-  const port = options?.clipperPort ?? DEFAULT_CLIPPER_LOCAL_HTTP_PORT;
-  params.set("clipperPort", String(port));
-  return `${base}/from-clipper?${params.toString()}`;
-}
-
-async function openStudioUrl(url: string): Promise<void> {
-  if (isTauri()) {
-    try {
-      await openUrl(url);
-      return;
-    } catch {
-      await openExternalAuthUrl(url);
-      return;
-    }
-  }
-
-  const opened = window.open(url, "_blank", "noopener,noreferrer");
-  if (!opened) {
-    throw new Error(
-      "Browser blocked the Studio popup. Allow popups for this site, or open Studio manually at " +
-        url,
-    );
-  }
-}
-
 export type OpenInStudioPhase =
   | "preparing"
   | "thumbnails"
@@ -276,77 +214,40 @@ function mapPhaseProgress(
   };
 }
 
-export async function openClipInStudio(
+/** Prepare a portable local package. Never open a browser or serve project media. */
+export async function exportLocalEditPackage(
   manifest: ClipperStudioImport,
   options?: OpenClipInStudioOptions,
 ): Promise<void> {
-  const fileName = manifest.manifestFileName || DEFAULT_STUDIO_IMPORT_MANIFEST_NAME;
-  let resolved = manifest;
   const projectId = options?.projectId?.trim();
-  const report = (phase: OpenInStudioPhase, localRatio: number) => {
-    options?.onProgress?.(mapPhaseProgress(phase, localRatio));
-  };
-
+  if (!isTauri() || !projectId) throw new Error("A local desktop project is required.");
+  const approved = await confirm(
+    "Create a local editing package with the selected clip, editing handles (up to 10 seconds plus keyframe alignment), captions, frame geometry and thumbnails? No files will be uploaded.",
+    { title: "Export local editing package", kind: "info" },
+  );
+  if (!approved) return;
+  const report = (phase: OpenInStudioPhase, localRatio: number) => options?.onProgress?.(mapPhaseProgress(phase, localRatio));
   try {
     report("preparing", 0);
-
-    if (isTauri() && projectId) {
-      let clipManifest = manifest;
-      try {
-        const cut = await extractClipperStudioClip(projectId, clipRangeForManifest(manifest));
-        clipManifest = rebaseManifestForStudioClip(manifest, cut);
-      } catch (error) {
-        clipperWarn("studio: clip cut failed, sending full range", { error: String(error) });
-      }
-      report("preparing", 1);
-
-      let withThumbs = clipManifest;
-      try {
-        report("thumbnails", 0);
-        const thumbs = await extractClipperStudioThumbnails(
-          projectId,
-          clipManifest.sourceVideoFileName,
-          false,
-          (thumbRatio) => report("thumbnails", thumbRatio),
-        );
-        report("thumbnails", 1);
-        if (thumbs && thumbs.count > 0) {
-          withThumbs = {
-            ...clipManifest,
-            thumbnails: {
-              indexFileName: thumbs.indexFileName,
-              packFileName: thumbs.packFileName,
-              intervalSec: thumbs.intervalSec,
-              height: thumbs.height,
-              count: thumbs.count,
-            },
-          };
-        }
-      } catch {
-        report("thumbnails", 1);
-      }
-      report("staging", 0);
-      resolved = await stageManifestForStudioImport(projectId, withThumbs);
-      report("staging", 1);
-    } else {
-      report("preparing", 1);
-      downloadClipperStudioImportJson(resolved, fileName);
-      report("staging", 1);
-    }
-
+    const cut = await extractClipperStudioClip(projectId, clipRangeForManifest(manifest));
+    const clip = rebaseManifestForStudioClip(manifest, cut);
+    report("preparing", 1);
+    const thumbs = await extractClipperStudioThumbnails(projectId, cut.fileName, false, r => report("thumbnails", r));
+    if (!thumbs || !thumbs.count) throw new Error("Could not prepare local thumbnail index.");
+    const resolved: ClipperStudioImport = {
+      ...clip, manifestFileName: DEFAULT_STUDIO_IMPORT_MANIFEST_NAME,
+      thumbnails: { indexFileName: thumbs.indexFileName, packFileName: thumbs.packFileName,
+        intervalSec: thumbs.intervalSec, height: thumbs.height, count: thumbs.count },
+    };
+    report("staging", 0);
+    const packageId = await invoke<string>("save_local_edit_package", { projectId, manifestContents: JSON.stringify(resolved) });
+    report("staging", 1);
     report("opening", 0);
-    const clipperPort = await resolveClipperLocalHttpPort();
-    const url = buildStudioImportUrl(resolved, { projectId, clipperPort });
-    await openStudioUrl(url);
+    await invoke("reveal_local_edit_package", { projectId, packageId });
     report("opening", 1);
-
-    appToast.success(
-      "Opening Studio",
-      "Import starts automatically while Open Clipper is running.",
-    );
+    appToast.success("Local editing package saved", "The package is on disk. No browser was opened and no media was uploaded.");
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    appToast.error("Could not open Studio", message);
+    appToast.error("Could not export editing package", error instanceof Error ? error.message : String(error));
     throw error;
   }
 }

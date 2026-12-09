@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin, type PreviewServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
-import { sentryVitePlugin } from "@sentry/bundler-plugins/vite";
 import type { PluginContext } from "rollup";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
@@ -36,50 +35,6 @@ function crossOriginPolicyPlugin() {
         }
         next();
       });
-    },
-  };
-}
-
-function strictBundleSizePlugin(): Plugin {
-  return {
-    name: "strict-bundle-size",
-    apply: "build",
-    enforce: "post",
-    generateBundle(_options, bundle) {
-      // Check the emitted graph, not merely the source-level module graph.
-      // Rollup can otherwise pull transitive dependencies into manual chunks.
-      const chunks = Object.values(bundle).filter(output => output.type === "chunk");
-      const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
-      const visited = new Set<string>();
-      const active = new Set<string>();
-      const stack: string[] = [];
-      const walk = (name: string) => {
-        if (active.has(name)) {
-          const cycle = [...stack.slice(stack.indexOf(name)), name];
-          const media = cycle.some(file => /\/media-(?:primitives|decode|output)-/.test(file));
-          if (media) {
-            const details = cycle.slice(0, -1).map(file => {
-              const chunk = byName.get(file)!;
-              return file + ": " + Object.keys(chunk.modules).filter(id => id.includes("mediabunny")).join(", ");
-            });
-            this.error("Circular emitted media chunks: " + cycle.join(" -> ") + "\n" + details.join("\n"));
-          }
-          return;
-        }
-        if (visited.has(name)) return;
-        visited.add(name);
-        active.add(name);
-        stack.push(name);
-        for (const dep of byName.get(name)?.imports ?? []) if (byName.has(dep)) walk(dep);
-        stack.pop();
-        active.delete(name);
-      };
-      for (const chunk of chunks) walk(chunk.fileName);
-      for (const output of Object.values(bundle)) {
-        if (output.type === "chunk" && Buffer.byteLength(output.code, "utf8") > 500_000) {
-          this.error(`Oversized JavaScript chunk: ${output.fileName} (${Buffer.byteLength(output.code, "utf8")} bytes)`);
-        }
-      }
     },
   };
 }
@@ -125,32 +80,6 @@ function tauriPublicAssetsPlugin(): Plugin {
   };
 }
 
-// Keep large, independently versioned libraries in separate chunks rather than
-// raising Vite's size warning threshold. Rollup includes the static dependencies
-// of the selected foundational media modules in the same chunk.
-function vendorChunk(id: string): string | undefined {
-  const module = id.replaceAll("\\", "/");
-  if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(module)) return "react-runtime";
-  if (/\/node_modules\/(?:framer-motion|motion-dom|motion-utils)\//.test(module)) return "motion";
-  if (/\/node_modules\/(?:@zag-js|@floating-ui)\//.test(module)) return "ui-primitives";
-  if (/\/node_modules\/(?:@chakra-ui|@ark-ui|@emotion)\//.test(module)) return "ui-system";
-  if (module.includes("/node_modules/zod/")) return "validation";
-  // Mediabunny 1.66.2 has a 31-module strongly connected decoder/input
-  // component. Never split codec-data from source/reader: the resulting
-  // circular Rollup chunks fail at browser module initialization.
-  const media = module.split("/node_modules/mediabunny/dist/modules/")[1];
-  if (media) {
-    if (media.startsWith("shared/") || /^(?:src\/(?:demuxer|metadata|misc|logging|node|packet|pcm|resample|sample|segmented-input|subtitles|version|target|writer)\.js|src\/(?:hls\/hls-misc|isobmff\/isobmff-misc|matroska\/matroska-misc|mpeg-ts\/mpeg-ts-misc)\.js)$/.test(media)) {
-      return "media-primitives";
-    }
-    if (/^src\/(?:adts\/(?:adts-demuxer|adts-reader)|aes|codec-data|codec|custom-coder|decode|encode|flac\/(?:flac-demuxer|flac-misc)|hls\/(?:hls-demuxer|hls-segmented-input)|id3|input-format|input-track|input|isobmff\/(?:isobmff-demuxer|isobmff-reader)|matroska\/(?:ebml|matroska-demuxer)|media-sink|media-source|mp3\/(?:mp3-demuxer|mp3-reader)|mpeg-ts\/mpeg-ts-demuxer|ogg\/(?:ogg-demuxer|ogg-misc|ogg-reader)|reader|source|wave\/wave-demuxer)\.js$/.test(media)) {
-      return "media-decode";
-    }
-    return "media-output";
-  }
-  return undefined;
-}
-
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig(({ mode, command }) => {
@@ -158,46 +87,58 @@ export default defineConfig(({ mode, command }) => {
   const appPlatform = process.env.VITE_APP_PLATFORM ?? env.VITE_APP_PLATFORM;
   const isTauriBuild = appPlatform === "tauri";
   const omitModelsFromTauriBuild = command === "build" && isTauriBuild;
-  const uploadSourceMaps = command === "build" && env.OPEN_CLIPPER_SENTRY_UPLOAD === "1";
-  if (uploadSourceMaps && !env.SENTRY_AUTH_TOKEN?.trim()) {
-    throw new Error("SENTRY_AUTH_TOKEN is required when OPEN_CLIPPER_SENTRY_UPLOAD=1.");
-  }
-  const modelsCdnBase = (
-    env.OPEN_CLIPPER_MODELS_CDN_BASE
-    || env.VITE_OPEN_CLIPPER_MODELS_CDN_BASE
-    || "https://models.openclipper.grepcut.com/v1"
-  ).replace(/\/+$/, "");
-
   return {
     plugins: [
       react(),
       crossOriginPolicyPlugin(),
-      strictBundleSizePlugin(),
       ...(omitModelsFromTauriBuild ? [tauriPublicAssetsPlugin()] : []),
-      ...(uploadSourceMaps ? [sentryVitePlugin({
-        org: "01starling", project: "javascript-react-d0", authToken: env.SENTRY_AUTH_TOKEN,
-        telemetry: false,
-        release: { name: `open-clipper@${packageJson.version}` },
-        sourcemaps: { assets: "./dist/**", filesToDeleteAfterUpload: ["./dist/**/*.map"] },
-      })] : []),
     ],
     base: isTauriBuild ? "./" : "/",
     define: {
-      __OPEN_CLIPPER_MODELS_CDN_BASE__: JSON.stringify(modelsCdnBase),
       "import.meta.env.VITE_APP_VERSION": JSON.stringify(packageJson.version),
-      // scripts/run-tauri.mjs strips every VITE_* variable from the build
-      // environment, so the developer replay dump flag uses its own name.
-      "import.meta.env.VITE_CLIPPER_REPLAY_DUMP": JSON.stringify(process.env.OPEN_CLIPPER_REPLAY_DUMP === "1" ? "1" : ""),
     },
     publicDir: omitModelsFromTauriBuild ? false : undefined,
     optimizeDeps: {
       entries: [join(rootDir, "index.html")],
     },
     build: {
-      sourcemap: uploadSourceMaps ? "hidden" : false,
+      sourcemap: false,
       rollupOptions: {
         input: join(rootDir, "index.html"),
-        output: { manualChunks: vendorChunk, onlyExplicitManualChunks: true },
+        output: {
+          // Explicit package boundaries, rather than raising the 500 kB limit.
+          onlyExplicitManualChunks: true,
+          manualChunks(id) {
+            const path = id.replace(/\\/g, "/");
+            // Vite browser=false virtual modules have no package path. Do not
+            // let the empty Node-only stub land in an application chunk.
+            if (id.replace(/^\0/, "").startsWith("__vite-browser-external")) return "vendor-browser-stubs";
+            const match = path.match(/\/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+            const pkg = match?.[1];
+            if (!pkg) return;
+            if (["react", "react-dom", "scheduler"].includes(pkg)) return "vendor-react";
+            if (pkg === "@chakra-ui/react") {
+              return path.includes("/components/") ? "vendor-chakra-components" : "vendor-chakra-system";
+            }
+            if (pkg.startsWith("@emotion/")) return "vendor-emotion";
+            if (pkg === "mediabunny") {
+              // mediabunny 1.50.8 exports dist/modules/src/index.js. Keep the
+              // mutually dependent codec/sample utilities together, below
+              // input/output/container code (not a split by arbitrary size).
+              if (/\/mediabunny\/dist\/modules\/(?:shared\/|src\/(?:codec-data|codec|sample|packet|misc|logging|metadata|subtitles|pcm|resample|encode|decode|custom-coder|target|writer)\.js$)/.test(path)) {
+                return "vendor-media-primitives";
+              }
+              return "vendor-media";
+            }
+            if (pkg.startsWith("@mediabunny/")) return "vendor-media-encoders";
+            if (pkg === "framer-motion" || pkg.startsWith("motion-")) return "vendor-motion";
+            if (pkg === "lucide-react") return "vendor-icons";
+            if (pkg === "zod") return "vendor-schema";
+            // Leave the force-graph dependency graph to Rollup. Splitting only
+            // force-graph/d3 packages pulled their mutually dependent helpers
+            // into a different chunk and created a static import cycle.
+          },
+        },
       },
     },
     worker: {

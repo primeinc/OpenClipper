@@ -14,7 +14,7 @@ import { useVocalsIsolateModelStatus } from "./use-vocals-isolate-model-status.h
 import { useWhisperModelStatus } from "./use-whisper-model-status.hook";
 
 /** Fallback order when the selected engine is no longer available. */
-const ENGINE_PRIORITY: ClipperTranscriptionEngine[] = ["parakeet", "whisper", "groq", "openrouter"];
+const ENGINE_PRIORITY: ClipperTranscriptionEngine[] = ["parakeet", "whisper"];
 
 function emptyKeyView(provider: CloudTranscriptionProvider): TranscriptionApiKeyPublicView {
   return { provider, isKeyConfigured: false, keyPreview: null };
@@ -124,7 +124,6 @@ export function useClipperSetupReadiness() {
   const saveApiKeyAndSelect = useCallback(
     async (provider: CloudTranscriptionProvider, apiKey: string) => {
       const view = await transcriptionApiKeysService.set(provider, apiKey);
-      saveTranscriptionEngine(provider);
       if (provider === "groq") setGroq(view);
       else setOpenrouter(view);
       return view;

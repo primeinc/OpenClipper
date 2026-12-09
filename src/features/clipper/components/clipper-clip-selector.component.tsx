@@ -4,7 +4,7 @@ import { Virtuoso, type ScrollerProps } from "react-virtuoso";
 import {
   AlertCircle,
   CheckCircle2,
-  ExternalLink,
+  Package,
   Loader2,
   Pencil,
   Trash2,
@@ -32,8 +32,8 @@ interface ClipperClipSelectorProps {
   onSelectClip: (index: number) => void;
   onDeleteClip?: (index: number) => void;
   onEditClip?: (index: number) => void;
-  onOpenInStudio?: (index: number) => void;
-  openingInStudio?: boolean;
+  onExportEditPackage?: (index: number) => void;
+  exportingEditPackage?: boolean;
   hideTitle?: boolean;
   rangeWords?: WordCue[];
   collageRegions?: CollageRegion[];
@@ -206,8 +206,8 @@ export const ClipperClipSelector: React.FC<ClipperClipSelectorProps> = ({
   onSelectClip,
   onDeleteClip,
   onEditClip,
-  onOpenInStudio,
-  openingInStudio = false,
+  onExportEditPackage,
+  exportingEditPackage = false,
   hideTitle = false,
   rangeWords = [],
   collageRegions = [],
@@ -303,18 +303,18 @@ export const ClipperClipSelector: React.FC<ClipperClipSelectorProps> = ({
             </HStack>
 
             <HStack gap={0} flexShrink={0}>
-              {onOpenInStudio ? (
+              {onExportEditPackage ? (
                 <ClipActionIconButton
-                  aria-label={`Open clip ${preview.clip.index + 1} in Studio`}
-                  title={openingInStudio ? "Opening Studio…" : "Open in Studio"}
-                  disabled={openingInStudio}
+                  aria-label={`Open clip ${preview.clip.index + 1} as a local editing package`}
+                  title={exportingEditPackage ? "Saving local package…" : "Export editing package"}
+                  disabled={exportingEditPackage}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (openingInStudio) return;
-                    onOpenInStudio(preview.clip.index);
+                    if (exportingEditPackage) return;
+                    onExportEditPackage(preview.clip.index);
                   }}
                 >
-                  <ExternalLink size={14} strokeWidth={1.75} />
+                  <Package size={14} strokeWidth={1.75} />
                 </ClipActionIconButton>
               ) : null}
               {onEditClip ? (

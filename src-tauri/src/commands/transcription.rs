@@ -10,7 +10,6 @@ use crate::clipper::data::validate_clipper_audio_path;
 use crate::video::{NativeJobEmitter, NativeJobRegistry};
 use crossbeam_channel;
 use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, State, WebviewWindow};
@@ -22,11 +21,15 @@ fn resolve_asr_audio_path(
     cancelled: Option<&AtomicBool>,
     mut on_progress: Option<&mut dyn FnMut(LocalTranscriptionProgress) -> Result<(), String>>,
 ) -> Result<String, String> {
+    let path = validate_clipper_audio_path(app,request_path)?;
+    let path = crate::infra::local_path::checked_local_file(&path)?;
     if !isolate_vocals {
-        return Ok(request_path.to_owned());
+        return Ok(path.to_string_lossy().into_owned());
     }
-    let input = Path::new(request_path);
+    let input = path.as_path();
     let output = vocals_isolate::vocals_output_path(input);
+    let name = output.file_name().and_then(|s|s.to_str()).ok_or("Invalid vocals output name")?;
+    let output = crate::clipper::data::secure_child(input.parent().ok_or("Invalid audio directory")?,name,false)?;
     if let Some(callback) = on_progress.as_deref_mut() {
         callback(LocalTranscriptionProgress {
             phase: "isolating_vocals".into(),

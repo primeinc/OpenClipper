@@ -9,7 +9,6 @@ import {
 import { StyledAlert } from "../../../shared/components/ui/styled-alert.component";
 import { useTheme } from "../../../theme";
 import { SpecificTitle } from "../../../shared/fonts/specific-title.font";
-import { useAuth } from "../../../shared/hooks/use-auth.hook";
 import { createClipperProject } from "../persistence/bootstrap.util";
 import { ThemedInput, ThemedTextarea } from "../../../shared/components/ui/themed-input.component";
 
@@ -25,7 +24,7 @@ export function CreateClipperProjectModal({
   onCreated,
 }: CreateClipperProjectModalProps) {
   const { theme } = useTheme();
-  const { token } = useAuth();
+  const token = null;
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");

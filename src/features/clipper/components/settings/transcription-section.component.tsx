@@ -1,3 +1,4 @@
+import { ModelDownloadPrivacySetting } from "./model-download-privacy-setting.component";
 import React from "react";
 import { HStack, Text, VStack, useDisclosure } from "@chakra-ui/react";
 import { Download, Trash2 } from "lucide-react";
@@ -113,6 +114,7 @@ export const TranscriptionSection: React.FC<TranscriptionSectionProps> = ({
   if (variant === "flat") {
     return (
       <>
+        <ModelDownloadPrivacySetting />
         {vocalsControls}
         <TranscriptionModelRow
           selected={activeEngine === "parakeet"}
@@ -155,10 +157,9 @@ export const TranscriptionSection: React.FC<TranscriptionSectionProps> = ({
         <CloudTranscriptionProviderRow
           provider="groq"
           name="Groq Whisper"
-          description="Cloud speech-to-text via your Groq API key. Audio is vocals-isolated locally, then sent to Groq."
+          description="Cloud speech-to-text via your Groq API key. Enable Groq and select it in Project privacy before uploading audio."
           keyHint="Groq API key from console.groq.com"
-          selected={activeEngine === "groq"}
-          onSelect={() => selectEngine("groq")}
+          selected={false}
           models={GROQ_WHISPER_MODELS}
           selectedModel={groqModel}
           onSelectModel={(id) => selectGroqModel(id as GroqWhisperModel)}
@@ -166,10 +167,9 @@ export const TranscriptionSection: React.FC<TranscriptionSectionProps> = ({
         <CloudTranscriptionProviderRow
           provider="openrouter"
           name="OpenRouter Whisper Large v3 Turbo"
-          description="Cloud speech-to-text via your OpenRouter API key. Audio is vocals-isolated locally, then sent to OpenRouter."
+          description="Cloud speech-to-text via your OpenRouter API key. Enable OpenRouter and select it in Project privacy before uploading audio."
           keyHint="OpenRouter API key from openrouter.ai"
-          selected={activeEngine === "openrouter"}
-          onSelect={() => selectEngine("openrouter")}
+          selected={false}
         />
         {deleteVocalsModal}
         {deleteModal}
@@ -185,6 +185,7 @@ export const TranscriptionSection: React.FC<TranscriptionSectionProps> = ({
         defaultOpen={defaultOpen}
       >
         <VStack align="stretch" gap={3}>
+          <ModelDownloadPrivacySetting />
           {vocalsControls}
           {model.showModelPanel && (
             <Text fontSize="xs" color={theme.text.muted}>

@@ -1,2 +1,6 @@
+.gitattributes text eol=lf
+src-tauri/Cargo.toml text eol=lf
+# Keep this legacy CRLF blob intact; limit its review diff to the actual type changes.
+src-tauri/src/storage/repository/export_repository.rs -text
 src-tauri/vendor/yt-dlp-ejs/*.js text eol=lf
 src-tauri/resources/models/clipper-vision/*.txt text eol=lf

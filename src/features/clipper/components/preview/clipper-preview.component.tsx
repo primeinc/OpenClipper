@@ -8,7 +8,7 @@ import { activeClipPreviewsForMode } from "../../hooks/clipper-pipeline/clip-pre
 import { CLIPPER_TRIMMED_SEGMENT_FILE } from "../../platform/native-source.util";
 import {
   buildClipperStudioImport,
-  openClipInStudio,
+  exportLocalEditPackage,
   type OpenInStudioProgress,
 } from "../../lib/studio-import/build-studio-import.util";
 import type { ClipperStudioImport } from "../../lib/studio-import/clipper-studio-import.types";
@@ -41,14 +41,13 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
     getFrameContext,
     sourceFileName,
     settingsDrawerVisible = true,
-    onOpenInStudio: onOpenInStudioProp,
   } = props;
 
   const { theme } = useClipperUi();
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<ClipperSettingsDrawerPanel | null>(null);
-  const [openingInStudio, setOpeningInStudio] = useState(false);
+  const [exportingEditPackage, setOpeningInStudio] = useState(false);
   const [studioOpenProgress, setStudioOpenProgress] = useState<OpenInStudioProgress | null>(null);
-  const openingInStudioRef = useRef(false);
+  const exportingEditPackageRef = useRef(false);
 
   useEffect(() => {
     if (!settingsDrawerVisible) {
@@ -117,27 +116,22 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
       onSelectClip,
     });
 
-  const handleOpenInStudio = useCallback(
+  const handleExportEditPackage = useCallback(
     (clipIndex: number) => {
-      if (openingInStudioRef.current) return;
+      if (exportingEditPackageRef.current) return;
       void (async () => {
         let started = false;
         try {
-          if (onOpenInStudioProp) {
-            onOpenInStudioProp(clipIndex);
-            return;
-          }
-
           const preview = heroPreviews.find((p) => p.clip.index === clipIndex);
           if (!preview) {
             appToast.error(
               "No clip found",
-              `Could not find clip #${clipIndex + 1} to open in Studio.`,
+              `Could not find clip #${clipIndex + 1} to export locally.`,
             );
             return;
           }
 
-          openingInStudioRef.current = true;
+          exportingEditPackageRef.current = true;
           started = true;
           setOpeningInStudio(true);
           setStudioOpenProgress({ phase: "preparing", ratio: 0 });
@@ -175,19 +169,19 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
             });
           } catch (error) {
             appToast.error(
-              "Could not open Studio",
+              "Could not export editing package",
               error instanceof Error ? error.message : String(error),
             );
             return;
           }
-          await openClipInStudio(manifest, {
+          await exportLocalEditPackage(manifest, {
             projectId,
             onProgress: setStudioOpenProgress,
           });
         } catch {
         } finally {
           if (started) {
-            openingInStudioRef.current = false;
+            exportingEditPackageRef.current = false;
             setOpeningInStudio(false);
             setStudioOpenProgress(null);
           }
@@ -195,7 +189,6 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
       })();
     },
     [
-      onOpenInStudioProp,
       projectId,
       heroPreviews,
       getFrameContext,
@@ -256,8 +249,8 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
           collageRegions={collageRegions}
           seekToTranscriptTime={seekToTranscriptTime}
           pausePreview={pausePreview}
-          onOpenInStudio={handleOpenInStudio}
-          openingInStudio={openingInStudio}
+          onExportEditPackage={handleExportEditPackage}
+          exportingEditPackage={exportingEditPackage}
         />
       </Box>
 
@@ -267,7 +260,7 @@ export const ClipperPreview: React.FC<ClipperPreviewProps> = (props) => {
       />
 
       <OpenInStudioProgressModal
-        isOpen={openingInStudio}
+        isOpen={exportingEditPackage}
         progress={studioOpenProgress}
       />
 

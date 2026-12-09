@@ -80,7 +80,9 @@ export async function getOpenClipperMcpPath(): Promise<string> {
 }
 
 export async function getOpenClipperMcpHttpUrl(): Promise<string> {
-  return invoke<string>("get_open_clipper_mcp_http_url");
+  const connection = await invoke<{ url: string } | null>("get_mcp_http_connection");
+  if (!connection) throw new Error("HTTP MCP is off. Enable it in Settings.");
+  return connection.url;
 }
 
 export async function upsertClipperExport(

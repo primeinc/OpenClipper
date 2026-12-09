@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, HStack } from "@chakra-ui/react";
-import { ExternalLink, ListOrdered } from "lucide-react";
+import { Package, ListOrdered } from "lucide-react";
 import {
   OutlinedActionButton,
   getOutlinedActionSurfaceProps,
@@ -38,8 +38,8 @@ export function ClipperPreviewSidePanel({
   isRendering = false,
   onOpenRenderQueue,
   onClipSourceModeChange,
-  onOpenInStudio,
-  openingInStudio = false,
+  onExportEditPackage,
+  exportingEditPackage = false,
 }: ClipperPreviewSidePanelProps) {
   const listPreviews = activeClipPreviewsForMode(
     clipSourceMode,
@@ -47,14 +47,14 @@ export function ClipperPreviewSidePanel({
     safeAiPreviews,
     safeManualPreviews,
   );
-  const canOpenInStudio =
-    Boolean(onOpenInStudio) && listPreviews.length > 0 && !openingInStudio;
+  const canExportEditPackage =
+    Boolean(onExportEditPackage) && listPreviews.length > 0 && !exportingEditPackage;
 
-  const handleOpenInStudio = () => {
-    if (!onOpenInStudio || listPreviews.length === 0 || openingInStudio) return;
+  const handleExportEditPackage = () => {
+    if (!onExportEditPackage || listPreviews.length === 0 || exportingEditPackage) return;
     const active = listPreviews.find((p) => p.clip.index === activeClipIndex);
     const clipIndex = active?.clip.index ?? listPreviews[0]!.clip.index;
-    onOpenInStudio(clipIndex);
+    onExportEditPackage(clipIndex);
   };
 
   return (
@@ -100,24 +100,24 @@ export function ClipperPreviewSidePanel({
             Go to render queue
           </OutlinedActionButton>
 
-          {onOpenInStudio ? (
+          {onExportEditPackage ? (
             <OutlinedActionButton
-              startIcon={<ExternalLink size={16} />}
-              onClick={handleOpenInStudio}
-              disabled={!canOpenInStudio}
-              loading={openingInStudio}
-              loadingText="Opening…"
+              startIcon={<Package size={16} />}
+              onClick={handleExportEditPackage}
+              disabled={!canExportEditPackage}
+              loading={exportingEditPackage}
+              loadingText="Saving…"
               title={
-                openingInStudio
-                  ? "Opening Studio…"
-                  : canOpenInStudio
-                    ? "Open active clip in GrepCut Studio"
+                exportingEditPackage
+                  ? "Saving local package…"
+                  : canExportEditPackage
+                    ? "Export active clip as a local editing package"
                     : "Select a clip first"
               }
               flexShrink={0}
               {...TOOLBAR_ACTION_BUTTON_PROPS}
             >
-              Open in Studio
+              Export editing package
             </OutlinedActionButton>
           ) : null}
         </HStack>
@@ -163,8 +163,8 @@ export function ClipperPreviewSidePanel({
           onDeleteAutoPartsClip={onDeleteAutoPartsClip}
           onDeleteManualClip={onDeleteManualClip}
           onUpsertManualClip={onUpsertManualClip}
-          onOpenInStudio={onOpenInStudio}
-          openingInStudio={openingInStudio}
+          onExportEditPackage={onExportEditPackage}
+          exportingEditPackage={exportingEditPackage}
           rangeWords={state.rangeWords}
           collageRegions={collageRegions}
           disabledCollageRegionIds={disabledCollageRegionIds}

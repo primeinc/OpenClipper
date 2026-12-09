@@ -41,7 +41,7 @@ async fn connect_database(path: PathBuf, max_connections: u32) -> Result<LocalDb
     options
         .max_connections(max_connections)
         .min_connections(1)
-        .sqlx_logging(cfg!(debug_assertions))
+        .sqlx_logging(false)
         .connect_timeout(Duration::from_secs(5))
         .acquire_timeout(Duration::from_secs(30))
         .map_sqlx_sqlite_opts(|options| {
@@ -55,11 +55,11 @@ async fn connect_database(path: PathBuf, max_connections: u32) -> Result<LocalDb
     Ok(LocalDb { database, path })
 }
 
-pub fn default_database_path() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+pub fn default_database_path() -> Result<PathBuf, String> {
+    Ok(dirs::data_dir()
+        .ok_or("Cannot resolve roaming application data directory")?
         .join("com.openclipper.app")
-        .join("clipper.sqlite3")
+        .join("clipper.sqlite3"))
 }
 
 async fn synchronize_schema(database: &DatabaseConnection) -> Result<(), DbErr> {

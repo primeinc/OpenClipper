@@ -10,8 +10,8 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
     keyPreview: null,
   });
   const [apiKeyInput, setApiKeyInput] = React.useState("");
+  const [remember, setRemember] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
-  const [testing, setTesting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [success, setSuccess] = React.useState<string | null>(null);
 
@@ -32,7 +32,7 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
     setError(null);
     setSuccess(null);
     try {
-      const view = await transcriptionApiKeysService.set(provider, apiKeyInput);
+      const view = await transcriptionApiKeysService.set(provider, apiKeyInput, remember);
       setPublicView(view);
       setApiKeyInput("");
       setSuccess("API key saved.");
@@ -43,32 +43,7 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
     } finally {
       setSaving(false);
     }
-  }, [apiKeyInput, provider]);
-
-  const handleTest = React.useCallback(async () => {
-    setTesting(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      const key =
-        apiKeyInput.trim() ||
-        (await transcriptionApiKeysService.get(provider));
-      if (!key) {
-        throw new Error("Enter an API key before testing.");
-      }
-      const valid = await transcriptionApiKeysService.validate(provider, key);
-      if (!valid) {
-        throw new Error("API key validation failed.");
-      }
-      setSuccess("API key is valid.");
-    } catch (testError) {
-      setError(
-        testError instanceof Error ? testError.message : "API key test failed.",
-      );
-    } finally {
-      setTesting(false);
-    }
-  }, [apiKeyInput, provider]);
+  }, [apiKeyInput, provider, remember]);
 
   const handleClear = React.useCallback(async () => {
     setError(null);
@@ -81,13 +56,13 @@ export function useCloudTranscriptionProvider(provider: CloudTranscriptionProvid
   return {
     publicView,
     apiKeyInput,
+    remember,
+    setRemember,
     setApiKeyInput,
     saving,
-    testing,
     error,
     success,
     handleSave,
-    handleTest,
     handleClear,
     refresh,
   };

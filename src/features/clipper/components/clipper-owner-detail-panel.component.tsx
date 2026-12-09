@@ -1,37 +1,28 @@
 import React, { useEffect, useState } from "react";
 import { Box, HStack, Text, VStack } from "@chakra-ui/react";
-import { Link2, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
 import { StyledModal, StyledModalFooter } from "../../../shared/components/styled-modal.component";
 import { ThemedInput, ThemedTextarea } from "../../../shared/components/ui/themed-input.component";
 import type {
-  ClipperOwnerChannelRecord,
   ClipperOwnerRecord,
   ClipperProjectSummary,
 } from "../persistence/clipper-owner-db-api.util";
 import { appToast } from "../../../shared/utils/toast.service";
-import { extractApiErrorMessage } from "../../../shared/utils/api-client.util";
-import { platformLabel, type ResolvedOwnerChannel } from "../shared/clipper-owner-channels.util";
 import { useClipperUi } from "../shared/use-clipper-ui.hook";
-import { ClipperOwnerChannelPlatformIcon } from "./clipper-owner-channel-platform-icon.component";
-import { ClipperOwnerChannelStatusBadge } from "./clipper-owner-channel-status-badge.component";
 
 interface ClipperOwnerDetailPanelProps {
   owner: ClipperOwnerRecord;
-  channels: ResolvedOwnerChannel[];
   projects: ClipperProjectSummary[];
   projectsLoading: boolean;
-  onManageChannels: () => void;
   onSave: (name: string, notes: string) => Promise<void>;
   onDelete: () => Promise<void>;
 }
 
 export function ClipperOwnerDetailPanel({
   owner,
-  channels,
   projects,
   projectsLoading,
-  onManageChannels,
   onSave,
   onDelete,
 }: ClipperOwnerDetailPanelProps) {
@@ -80,7 +71,7 @@ export function ClipperOwnerDetailPanel({
             onClick={() => {
               setSaving(true);
               void onSave(name.trim(), notes.trim())
-                .catch((error) => appToast.error("Could not save owner", extractApiErrorMessage(error)))
+                .catch((error) => appToast.error("Could not save owner", error instanceof Error ? error.message : String(error)))
                 .finally(() => setSaving(false));
             }}
           >
@@ -95,48 +86,6 @@ export function ClipperOwnerDetailPanel({
         ) : null}
       </VStack>
 
-      <VStack align="stretch" gap={3} flex="1" minW={{ base: "full", lg: "0" }}>
-        <HStack justify="space-between" align="center" gap={3} flexWrap="wrap">
-          <Text fontSize="sm" fontWeight="semibold" color={theme.text.primary}>
-            Channels
-          </Text>
-          <OutlinedActionButton
-            alignSelf="flex-start"
-            flexShrink={0}
-            startIcon={<Link2 size={16} />}
-            onClick={onManageChannels}
-          >
-            Manage channels
-          </OutlinedActionButton>
-        </HStack>
-
-        {channels.length === 0 ? (
-          <Box bg={rowBg} borderRadius="2xl" p={4}>
-            <Text fontSize="sm" color={theme.text.muted}>
-              No channels linked yet. Manage channels to connect integrated accounts.
-            </Text>
-          </Box>
-        ) : (
-          <VStack align="stretch" gap={2}>
-            {channels.map((channel) => (
-              <Box key={channel.linked.id} bg={rowBg} borderRadius="2xl" px={4} py={3}>
-                <HStack gap={3} minW={0} align="center">
-                  <ClipperOwnerChannelPlatformIcon platform={channel.linked.platform} size={24} />
-                  <VStack align="start" gap={0.5} minW={0} flex={1}>
-                    <Text fontSize="sm" fontWeight="semibold" color={theme.text.primary}>
-                      {platformLabel(channel.linked.platform)}
-                    </Text>
-                    <Text fontSize="xs" color={theme.text.muted} lineClamp={1}>
-                      {channel.displayName}
-                    </Text>
-                  </VStack>
-                  <ClipperOwnerChannelStatusBadge status={channel.status} />
-                </HStack>
-              </Box>
-            ))}
-          </VStack>
-        )}
-      </VStack>
     </HStack>
 
       <StyledModal
@@ -163,7 +112,7 @@ export function ClipperOwnerDetailPanel({
                 .catch((error) => appToast.error("Could not delete owner",
                   /Cannot delete owner while projects are still assigned/i.test(String(error))
                     ? "Projects are still assigned to this owner. Unassign them and retry."
-                    : extractApiErrorMessage(error)))
+                    : error instanceof Error ? error.message : String(error)))
                 .finally(() => setDeleting(false));
             }}
           />

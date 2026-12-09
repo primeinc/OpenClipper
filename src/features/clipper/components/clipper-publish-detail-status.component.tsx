@@ -1,7 +1,7 @@
+import { openExternalUrl } from "../../../shared/utils/open-external-url.util";
 import React from "react";
-import { Box, HStack, Text, VStack } from "@chakra-ui/react";
-import { CheckCircle2, ExternalLink } from "lucide-react";
-import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
+import { HStack, Text, VStack } from "@chakra-ui/react";
+import { CheckCircle2 } from "lucide-react";
 import type {
   ClipperExportMapItem,
   ClipperExportPublishRecord,
@@ -45,15 +45,7 @@ export function ClipperPublishDetailStatus({ item }: ClipperPublishDetailStatusP
           <Text fontSize="sm" color={theme.text.primary} flex={1}>
             Published to {mapPublishPlatformLabel(record.platform, item.formatId)}
           </Text>
-          {record.watchUrl ? (
-            <Box asChild>
-              <a href={record.watchUrl} target="_blank" rel="noopener noreferrer">
-                <OutlinedActionButton size="sm" startIcon={<ExternalLink size={14} />}>
-                  Open
-                </OutlinedActionButton>
-              </a>
-            </Box>
-          ) : null}
+          {record.watchUrl && <button type="button" onClick={()=>void openExternalUrl(record.watchUrl!).catch(error=>window.alert(String(error)))}>Open published video</button>}
         </HStack>
       ))}
     </VStack>

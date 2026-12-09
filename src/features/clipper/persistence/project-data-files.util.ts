@@ -1,3 +1,4 @@
+import { isLocalDiagnosticsEnabled, isReplayCaptureEnabled } from "../../../shared/utils/local-diagnostics.util";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../../../shared/utils/platform.util";
 import { resolveFilePlayableUrl } from '../persistence/tauri-media.util';
@@ -39,7 +40,7 @@ export function clipperSmartCropDataRelativePath(projectId: string): string {
 }
 
 export async function writeClipperFaceActionBenchmark(projectId: string, contents: string): Promise<void> {
-  if (!isTauri()) return;
+  if (!isTauri() || !isLocalDiagnosticsEnabled()) return;
   await ensureClipperProjectDataDir(projectId);
   await invoke("write_clipper_project_data_file", {
     projectId,
@@ -53,11 +54,11 @@ export async function writeClipperFaceActionBenchmark(projectId: string, content
   clipperLog("face-action benchmark written", { projectId, filePath });
 }
 
-/** Developer-only: the exact `buildAutoFlipTrack` input, replayed by `scripts/replay-autoflip.ts`. */
+/** Opt-in local capture of the exact buildAutoFlipTrack input for scripts/replay-autoflip.ts. */
 export const CLIPPER_AUTOFLIP_INPUT_FILE = "autoflip_input.json";
 
 export async function writeClipperAutoFlipInput(projectId: string, input: unknown): Promise<void> {
-  if (!isTauri()) return;
+  if (!isTauri() || !isReplayCaptureEnabled()) return;
   await ensureClipperProjectDataDir(projectId);
   await invoke("write_clipper_project_data_file", {
     projectId,

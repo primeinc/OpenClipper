@@ -30,7 +30,7 @@ export function useClipperPublishExportDelete({
         exportId: item.id,
       });
 
-      appToast.success("Export removed", "The export was removed from the publish map.");
+      appToast.success("Export removed", "The export was removed from the export map.");
       setDeleteConfirmArmed(false);
       onDeleted();
     } catch (error) {

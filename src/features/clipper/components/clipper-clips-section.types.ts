@@ -20,8 +20,8 @@ export interface ClipperClipsSectionProps {
   onDeleteAutoPartsClip?: (index: number) => void;
   onDeleteManualClip?: (index: number) => void;
   onUpsertManualClip?: UpsertManualClipHandler;
-  onOpenInStudio?: (index: number) => void;
-  openingInStudio?: boolean;
+  onExportEditPackage?: (index: number) => void;
+  exportingEditPackage?: boolean;
   rangeWords: WordCue[];
   collageRegions: CollageRegion[];
   disabledCollageRegionIds: string[];
@@ -42,8 +42,8 @@ export type ClipperManualClipsSectionProps = Pick<
   | "clipPreviews"
   | "activeClipIndex"
   | "onSelectClip"
-  | "onOpenInStudio"
-  | "openingInStudio"
+  | "onExportEditPackage"
+  | "exportingEditPackage"
   | "rangeWords"
   | "collageRegions"
   | "disabledCollageRegionIds"

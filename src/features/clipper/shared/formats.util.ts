@@ -1,6 +1,6 @@
 import { aspectRatioFromId, evenInt } from "../lib/media/video-draw.util";
 import { CLIPPER_CARD_BADGE_INSET } from "../components/clipper-platform-icon.component";
-import type { SocialPublishablePlatform } from "../../../services/types/social-auth.types";
+export type SocialPublishablePlatform = "youtube" | "x" | "tiktok" | "instagram" | "threads" | "facebook";
 
 export type ClipperPlatform =
   | "instagram"

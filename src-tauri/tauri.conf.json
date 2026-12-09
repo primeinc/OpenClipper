@@ -14,11 +14,12 @@
     "windows": [
       {
         "label": "main",
+        "generalAutofillEnabled": false,
         "title": "Open Clipper",
-        "width": 1100,
-        "height": 700,
-        "minWidth": 1100,
-        "minHeight": 700,
+        "width": 960,
+        "height": 640,
+        "minWidth": 800,
+        "minHeight": 560,
         "resizable": true,
         "fullscreen": false,
         "visible": false,
@@ -36,42 +37,30 @@
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Embedder-Policy": "credentialless"
       },
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob: https://grepcut-models.localhost; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src-elem 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' asset: grepcut-media: http://asset.localhost https://asset.localhost http://grepcut-media.localhost https://grepcut-media.localhost blob: data:; connect-src 'self' ipc: asset: grepcut-media: grepcut-models: http://ipc.localhost https://ipc.localhost http://asset.localhost https://asset.localhost http://grepcut-media.localhost https://grepcut-media.localhost http://grepcut-models.localhost https://grepcut-models.localhost https://*.googleapis.com https://* wss://* ws://localhost:* http://localhost:*; img-src 'self' asset: grepcut-media: http://asset.localhost https://asset.localhost http://grepcut-media.localhost https://grepcut-media.localhost blob: data: https://*",
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';",
       "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "**"
-        ]
-      }
+        "enable": false,
+        "scope": []
+      },
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; font-src 'self' data:; media-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; connect-src 'self' ws://localhost:1420 ws://localhost:1421 http://localhost:1420 ipc: https://ipc.localhost grepcut-media: https://grepcut-media.localhost blob: data:; img-src 'self' grepcut-media: https://grepcut-media.localhost blob: data:; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none';"
     }
   },
   "plugins": {
-    "deep-link": {
-      "desktop": {
-        "schemes": [
-          "openclipper"
-        ]
-      }
-    },
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUwMzExQjE1OEIwQjQ5NzgKUldSNFNRdUxGUnN4NE91bnJldytHV2ViQkhRSnJEOTA0RUtOc2JYR0hkb3FuMnc0L21JdFdNUjgK",
-      "endpoints": [
-        "https://api.grepcut.com/api/app-updates/check/{{target}}/{{arch}}/{{current_version}}?channel=stable&product=open-clipper"
-      ],
-      "windows": {
-        "installMode": "passive"
-      }
+      "pubkey": "",
+      "endpoints": []
     }
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "targets": [
       "nsis"
     ],
     "resources": {
       "resources/models/clipper-vision/*": "resources/models/clipper-vision/",
-      "resources/youtube-import/*": "resources/youtube-import/"
+      "resources/youtube-import/*": "resources/youtube-import/",
+      "resources/win-runtime/*.dll": ""
     },
     "icon": [
       "icons/32x32.png",

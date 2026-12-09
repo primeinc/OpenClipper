@@ -98,7 +98,7 @@ impl DecodeSession {
         ensure_ffmpeg_init().map_err(|error| {
             NativeVisionError::new("decode_failed", format!("FFmpeg init: {error}"), true)
         })?;
-        let mut input = ffmpeg::format::input(file_path).map_err(|error| {
+        let mut input = crate::video::ffmpeg::local_input(file_path).map_err(|error| {
             NativeVisionError::new("decode_failed", format!("Cannot open video: {error}"), true)
         })?;
         let stream = input

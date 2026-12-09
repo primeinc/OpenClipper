@@ -1,18 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ClipperPublishView } from "../components/clipper-publish-view.component";
+import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Box,
-  Button,
   Center,
   HStack,
-  Image,
   Text,
   VStack,
   useDisclosure,
 } from "@chakra-ui/react";
-import { FolderOpen, Github, Plus } from "lucide-react";
-import { asset } from "../../../shared/utils/asset.util";
-import { isTauri } from "../../../shared/utils/platform.util";
+import { FolderOpen, Plus } from "lucide-react";
 import { appToast } from "../../../shared/utils/toast.service";
 import { AppLoader } from "../../../shared/components/app-loader.component";
 import { projectsService, type Project } from "../../../services/projects.service";
@@ -22,35 +19,18 @@ import {
   ClipperHomeNavToggle,
   type ClipperHomeTab,
 } from "../components/clipper-home-nav-toggle.component";
-import { ClipperIntegrationsView } from "../components/clipper-integrations-view.component";
 import { ClipperHomeSettingsView } from "../components/clipper-home-settings-view.component";
 import { ClipperHomeMcpView } from "../components/clipper-home-mcp-view.component";
-import { ClipperPublishView } from "../components/clipper-publish-view.component";
 import { ClipperOwnersView } from "../components/clipper-owners-view.component";
 import { CreateClipperProjectModal } from "./create-clipper-project-modal.component";
 import { ClipperTauriGate } from "./clipper-tauri-gate.component";
-import { ClipperFirstRunSetup } from "../components/clipper-first-run-setup.component";
 import { openClipperProjectsDir } from "../persistence/project-data-files.util";
 import { ProjectsPagination } from "../components/projects-pagination.component";
-import { useClipperSetupReadiness } from "../hooks/use-clipper-setup-readiness.hook";
 import { useTheme } from "../../../theme";
 import { OutlinedActionButton } from "../../../shared/components/buttons/outlined-action-button.component";
 import { SecondaryMainTitle } from "../../../shared/fonts/secondary-main-title.font";
 
 const ITEMS_PER_PAGE = 10;
-const COMMUNITY_LINKS = [
-  {
-    label: "Discord",
-    href: "https://grepcut.com/discord",
-    icon: <Image src={asset("/clipper/discord.svg")} boxSize="16px" alt="" />,
-  },
-  {
-    label: "GitHub",
-    href: "https://github.com/GrepCut/OpenClipper",
-    icon: <Github size={16} aria-hidden="true" />,
-  },
-];
-
 export function ClipperHomePage() {
   const { theme } = useTheme();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -61,10 +41,6 @@ export function ClipperHomePage() {
   const [total, setTotal] = useState(0);
   const { open: isCreateOpen, onOpen: onCreateOpen, onClose: onCreateClose } = useDisclosure();
   const [ownersBackLink, setOwnersBackLink] = useState<ClipperLayoutBackLink | null>(null);
-  const setup = useClipperSetupReadiness();
-  const canCreateProject = projects.length > 0 || setup.setupReady;
-  const refreshSetup = setup.refresh;
-  const previousTabRef = useRef(activeTab);
 
   useEffect(() => {
     if (activeTab !== "owners") {
@@ -73,19 +49,11 @@ export function ClipperHomePage() {
   }, [activeTab]);
 
   useEffect(() => {
-    const previousTab = previousTabRef.current;
-    previousTabRef.current = activeTab;
-    if (activeTab === "projects" && previousTab !== "projects") void refreshSetup();
-  }, [activeTab, refreshSetup]);
-
-  useEffect(() => {
     const requested = searchParams.get("tab");
     if (
-      requested !== "integrations" &&
       requested !== "settings" &&
       requested !== "mcp" &&
-      requested !== "publish" &&
-      requested !== "owners"
+      requested !== "owners" && requested !== "exports"
     ) {
       return;
     }
@@ -143,17 +111,14 @@ export function ClipperHomePage() {
         }
         backLink={ownersBackLink ?? undefined}
       >
-        {activeTab === "integrations" ? (
-          <ClipperIntegrationsView />
-        ) : activeTab === "settings" ? (
+        {activeTab === "settings" ? (
           <ClipperHomeSettingsView />
+        ) : activeTab === "exports" ? (
+          <ClipperPublishView />
         ) : activeTab === "mcp" ? (
           <ClipperHomeMcpView />
-        ) : activeTab === "publish" ? (
-          <ClipperPublishView />
         ) : activeTab === "owners" ? (
           <ClipperOwnersView
-            onOpenIntegrations={() => setActiveTab("integrations")}
             onHeaderBackChange={setOwnersBackLink}
           />
         ) : (
@@ -168,37 +133,9 @@ export function ClipperHomePage() {
                   >
                     Turn long videos into platform-ready clips
                   </SecondaryMainTitle>
-                  <HStack
-                    as="nav"
-                    aria-label="Community links"
-                    gap={0.5}
-                    p={0.5}
-                    flexShrink={0}
-                    borderRadius="full"
-                    bg={theme.surface.subtle}
-                    border="1px solid"
-                    borderColor={theme.border.primary}
-                  >
-                    {COMMUNITY_LINKS.map(({ label, href, icon }) => (
-                      <Button
-                        key={label}
-                        asChild
-                        variant="ghost"
-                        size="xs"
-                        borderRadius="full"
-                        color={theme.text.muted}
-                        _hover={{ bg: theme.surface.hover, color: theme.text.primary }}
-                      >
-                        <a href={href} target={isTauri() ? undefined : "_blank"} rel="noopener noreferrer">
-                          {icon}
-                          {label}
-                        </a>
-                      </Button>
-                    ))}
-                  </HStack>
                 </HStack>
                 <Text color={theme.text.muted} maxW="640px">
-                  Create a Clipper project in the desktop app, upload your source video, and resume
+                  Create a Clipper project in the desktop app, open your local source video, and resume
                   trimming, captions, and exports anytime.
                 </Text>
               </VStack>
@@ -208,7 +145,6 @@ export function ClipperHomePage() {
                   justifyContent="flex-start"
                   startIcon={<Plus size={16} />}
                   onClick={onCreateOpen}
-                  disabled={!canCreateProject}
                 >
                   New clip project
                 </OutlinedActionButton>
@@ -223,12 +159,10 @@ export function ClipperHomePage() {
               </VStack>
             </HStack>
 
-            {loading || (projects.length === 0 && !setup.loaded) ? (
+            {loading ? (
               <Center py={16} flex="1">
                 <AppLoader />
               </Center>
-            ) : projects.length === 0 && !setup.setupReady ? (
-              <ClipperFirstRunSetup readiness={setup} />
             ) : projects.length === 0 ? (
               <Box
                 p={10}

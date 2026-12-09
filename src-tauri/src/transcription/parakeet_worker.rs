@@ -1,4 +1,4 @@
-use super::model_manager::{is_model_installed, resolve_model_dir};
+use super::model_manager::{is_model_installed, resolve_model_dir, verify_manifest};
 use super::parakeet_probe::{default_thread_count, load_preferred, select_provider};
 use super::types::{
     ParakeetTranscriptionProgress, ParakeetTranscriptionResult, TranscriptionError,
@@ -76,6 +76,7 @@ impl ParakeetService {
             return Err(TranscriptionError::ModelNotInstalled);
         }
 
+        verify_manifest(&model_dir)?;
         let (provider, provider_name) = load_preferred(&model_dir, self.num_threads)?;
         let (job_tx, job_rx): (Sender<ParakeetJob>, Receiver<ParakeetJob>) =
             crossbeam_channel::unbounded();
@@ -121,6 +122,7 @@ impl ParakeetService {
             return Ok((false, None, false));
         }
 
+        verify_manifest(&model_dir)?;
         let (provider, already_smoked) = select_provider(&model_dir, self.num_threads);
         let available = if already_smoked {
             true
