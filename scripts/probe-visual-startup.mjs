@@ -90,23 +90,24 @@ let nextId = 0;
 const pending = new Map();
 const waiters = [];
 const consoleEntries = [];
-function send(method, params = {}, sessionId) {
+function send(method, params = {}, sessionId, ms = 20000) {
   const id = ++nextId;
   const reply = new Promise((ok) => pending.set(id, ok));
   ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-  return within(20000, `CDP ${method}`, reply).then((m) => { if (m.error) throw new Error(`CDP ${method}: ${JSON.stringify(m.error)}`); return m.result; });
+  return within(ms, `CDP ${method}`, reply).then((m) => { if (m.error) throw new Error(`CDP ${method}: ${JSON.stringify(m.error)}`); return m.result; });
 }
 function nextEvent(match) { return new Promise((ok) => waiters.push({ match, ok })); }
 let session = null;
-const page = (method, params) => send(method, params, session);
+const page = (method, params, ms) => send(method, params, session, ms);
 // a navigation of the page ends an evaluation in flight with this CDP error; the evaluation is sent again into the
 // new document, at most three times, and each navigation is counted
 const navigatedAway = /Inspected target navigated or closed/;
 proof.navigationsDuringEvaluate = 0;
-async function evaluate(expression) {
+// ms bounds the CDP call; an expression that waits in the page passes more than its own in-page deadline
+async function evaluate(expression, ms = 20000) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, ms);
       if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
       return r.result.value;
     } catch (e) {
@@ -118,7 +119,8 @@ async function evaluate(expression) {
 // the app's own documents, as Tauri serves them on Windows
 const isApp = (url) => { try { return new URL(url).hostname === "tauri.localhost"; } catch { return false; } };
 
-// the page's own view: overlay, viewport, styles, controls; target is the control the click goes to
+// the page's own view: overlay, viewport, styles, controls. target is the control the click goes to: the Settings tab
+// of the nav, which changes the route when pressed and nothing else does
 const pageState = function () {
   const root = document.getElementById("root");
   const shell = document.getElementById("open-clipper-boot-shell");
@@ -128,17 +130,25 @@ const pageState = function () {
     return { tag: e.tagName, text: (e.innerText || e.getAttribute("aria-label") || "").trim().slice(0, 60), rect: { x: r.x, y: r.y, w: r.width, h: r.height }, shown: inView(r) && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0, background: s.backgroundColor, color: s.color, font: s.fontFamily };
   });
   const shown = controls.filter((c) => c.shown);
-  const named = shown.find((c) => /create your first clip project/i.test(c.text));
+  const named = shown.find((c) => c.tag === "BUTTON" && /^settings$/i.test(c.text));
   const sheets = [...document.styleSheets].map((s) => { let rules; try { rules = s.cssRules.length; } catch { rules = "unreadable"; } return { href: s.href, rules }; });
+  // a <style> element the CSP refuses gets no stylesheet (HTML "update a style block"); the UI's CSS-in-JS inserts
+  // its rules through <style data-emotion> elements at run time
+  const styles = [...document.querySelectorAll("style")].map((e) => ({ emotion: e.hasAttribute("data-emotion"), applied: !!e.sheet, rules: e.sheet ? e.sheet.cssRules.length : 0 }));
+  const styleElements = {
+    total: styles.length, applied: styles.filter((s) => s.applied).length,
+    emotion: styles.filter((s) => s.emotion).length, emotionApplied: styles.filter((s) => s.emotion && s.applied).length,
+    emotionRules: styles.filter((s) => s.emotion).reduce((n, s) => n + s.rules, 0),
+  };
   const center = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
   return {
     url: location.href, path: location.pathname, readyState: document.readyState, title: document.title,
     viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
     overlay: shell ? { present: true, className: shell.className, rect: shell.getBoundingClientRect().toJSON() } : { present: false },
     rootChildren: root?.childElementCount ?? 0, rootText: (root?.innerText ?? "").trim().slice(0, 400),
-    stylesheets: sheets, body: { background: getComputedStyle(document.body).backgroundColor, font: getComputedStyle(document.body).fontFamily },
+    stylesheets: sheets, styleElements, body: { background: getComputedStyle(document.body).backgroundColor, font: getComputedStyle(document.body).fontFamily },
     centerElement: center ? `${center.tagName}.${String(center.className).slice(0, 80)}` : null,
-    shownControls: shown.length, controls: shown.slice(0, 12), target: named ?? shown[0] ?? null, targetNamed: !!named,
+    shownControls: shown.length, controls: shown.slice(0, 16), target: named ?? null,
     metaCsp: [...document.querySelectorAll("meta[http-equiv=Content-Security-Policy i]")].map((m) => m.content),
   };
 };
@@ -159,7 +169,8 @@ const inPageUntil = (cond, ms, arg) => `new Promise((resolve) => {
   test();
 })`;
 const ready = (s) => !s.overlay.present && s.shownControls > 0 && s.viewport.w > 0 && s.viewport.h > 0;
-const changed = (s, before) => s.path !== before.path || s.rootText !== before.text;
+// the route: content the page loads by itself after startup never counts as the click's effect
+const changed = (s, before) => s.path !== before.path;
 
 try {
   // 1. the page, through CDP
@@ -185,13 +196,15 @@ try {
   const appUrl = isApp(current.url) ? current.url : (await within(60000, "app document", navigated)).params.targetInfo.url;
   check("CDP page target", true, { createdAt: target.url, attachedAt: current.url, app: appUrl });
 
-  const first = await evaluate(inPageUntil(ready, 45000));
+  const first = await evaluate(inPageUntil(ready, 45000), 60000);
   const state = first.state;
   proof.page = { met: first.met, ...state };
   check("boot overlay removed", !state.overlay.present, state.overlay);
   check("nonzero viewport", state.viewport.w >= 320 && state.viewport.h >= 240, state.viewport);
   check("app stylesheet applied", state.stylesheets.some((s) => typeof s.rules === "number" && s.rules > 0) && !/times new roman/i.test(state.body.font), { stylesheets: state.stylesheets, body: state.body });
-  check("visible controls in the viewport", state.shownControls > 0, { shown: state.shownControls, target: state.target, named: state.targetNamed });
+  const se = state.styleElements;
+  check("runtime style elements applied", se.emotion > 0 && se.emotionApplied === se.emotion && se.applied === se.total && se.emotionRules > 0, se);
+  check("visible controls in the viewport", state.shownControls > 0, { shown: state.shownControls, controls: state.controls.map((c) => c.text) });
   proof.csp = await evaluate(`fetch(location.href, { cache: "no-store" }).then((r) => ({ status: r.status, header: r.headers.get("content-security-policy") }))`);
 
   // 2. the main window, as Win32 sees it
@@ -211,24 +224,26 @@ try {
     // 3. the screen, captured by the OS, and the control's pixels
     proof.windowCapture = win32("capture", ["-Out", join(out, "ui-screen.png"), "-X", w.left, "-Y", w.top, "-Width", w.right - w.left, "-Height", w.bottom - w.top]);
     check("window is not one flat colour", proof.windowCapture.share !== null && proof.windowCapture.share < 0.97 && proof.windowCapture.colours > 4, proof.windowCapture);
-    const t = state.target;
-    const dpr = state.viewport.dpr;
+    // the Settings tab where it is drawn now: content that loaded since the first look can move it
+    const now = await evaluate(`(${pageState})()`);
+    const t = now.target;
+    const dpr = now.viewport.dpr;
     const ctl = t ? { x: Math.round(win.client.left + t.rect.x * dpr), y: Math.round(win.client.top + t.rect.y * dpr), w: Math.round(t.rect.w * dpr), h: Math.round(t.rect.h * dpr) } : null;
     if (ctl) {
       proof.controlCapture = { rect: ctl, ...win32("capture", ["-Out", join(out, "ui-screen-control.png"), "-X", ctl.x, "-Y", ctl.y, "-Width", ctl.w, "-Height", ctl.h]) };
       check("target control is drawn on screen", proof.controlCapture.colours >= 2 && proof.controlCapture.share < 0.99, proof.controlCapture);
 
-      // 4. an OS click on the control; the route or the page must change
-      const before = { path: state.path, text: state.rootText };
+      // 4. an OS click on the Settings tab; the route must change
+      const before = { path: now.path };
       proof.click = { target: t, at: { x: ctl.x + Math.round(ctl.w / 2), y: ctl.y + Math.round(ctl.h / 2) }, before };
-      const watching = evaluate(inPageUntil(changed, 15000, before));
+      const watching = evaluate(inPageUntil(changed, 15000, before), 30000);
       win32("click", ["-ProcessId", app.pid, "-X", proof.click.at.x, "-Y", proof.click.at.y]);
       const after = await watching;
       proof.click.after = { met: after.met, path: after.state.path, text: after.state.rootText.slice(0, 200) };
-      check("OS click changes the page", after.met, proof.click);
+      check("OS click on Settings changes the route", after.met, proof.click);
     } else {
-      check("target control is drawn on screen", false, "no visible control to locate");
-      check("OS click changes the page", false, "no visible control to click");
+      check("target control is drawn on screen", false, { reason: "no visible Settings tab", controls: now.controls.map((c) => c.text) });
+      check("OS click on Settings changes the route", false, "no visible Settings tab to click");
     }
   }
   const shot = await page("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -238,7 +253,7 @@ try {
   const loaded = nextEvent((m) => m.method === "Page.loadEventFired" && m.sessionId === session);
   await page("Page.navigate", { url: new URL("/", appUrl).href });
   await within(45000, "reloaded page", loaded);
-  await evaluate(inPageUntil(ready, 45000));
+  await evaluate(inPageUntil(ready, 45000), 60000);
   proof.console = consoleEntries;
   proof.cspViolations = consoleEntries.filter((e) => /content security policy|refused to (load|apply|execute|connect)/i.test(e.text));
   check("no CSP violations on load", proof.cspViolations.length === 0, proof.cspViolations.slice(0, 20));
