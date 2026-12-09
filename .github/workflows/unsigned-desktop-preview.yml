@@ -1,7 +1,8 @@
 name: Unsigned desktop verification build
 on:
   push:
-    branches: [master, fix/export-codec-selection, repair/native-export-frame-source, repair/native-export-tracking-regression, repair/preview-presentation-clock]
+    branches: [master, 'privacy/**', fix/export-codec-selection, repair/native-export-frame-source, repair/native-export-tracking-regression, repair/preview-presentation-clock]
+  workflow_dispatch:
 concurrency:
   group: unsigned-desktop-${{ github.ref }}
   cancel-in-progress: true
