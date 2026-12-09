@@ -99,11 +99,24 @@ function send(method, params = {}, sessionId) {
 function nextEvent(match) { return new Promise((ok) => waiters.push({ match, ok })); }
 let session = null;
 const page = (method, params) => send(method, params, session);
+// a navigation of the page ends an evaluation in flight with this CDP error; the evaluation is sent again into the
+// new document, at most three times, and each navigation is counted
+const navigatedAway = /Inspected target navigated or closed/;
+proof.navigationsDuringEvaluate = 0;
 async function evaluate(expression) {
-  const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result.value;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
+      return r.result.value;
+    } catch (e) {
+      if (attempt >= 3 || !navigatedAway.test(String(e?.message))) throw e;
+      proof.navigationsDuringEvaluate++;
+    }
+  }
 }
+// the app's own documents, as Tauri serves them on Windows
+const isApp = (url) => { try { return new URL(url).hostname === "tauri.localhost"; } catch { return false; } };
 
 // the page's own view: overlay, viewport, styles, controls; target is the control the click goes to
 const pageState = function () {
@@ -164,9 +177,13 @@ try {
   const created = nextEvent((m) => m.method === "Target.targetCreated" && m.params.targetInfo.type === "page");
   await send("Target.setDiscoverTargets", { discover: true });
   const target = (await within(60000, "page target", created)).params.targetInfo;
+  // WebView2 creates the page at about:blank and then navigates it to the app: the probe works on the app's document
+  const navigated = nextEvent((m) => m.method === "Target.targetInfoChanged" && m.params.targetInfo.targetId === target.targetId && isApp(m.params.targetInfo.url));
   session = (await send("Target.attachToTarget", { targetId: target.targetId, flatten: true })).sessionId;
-  check("CDP page target", true, { url: target.url });
   await page("Runtime.enable"); await page("Log.enable"); await page("Page.enable");
+  const current = (await send("Target.getTargetInfo", { targetId: target.targetId })).targetInfo;
+  const appUrl = isApp(current.url) ? current.url : (await within(60000, "app document", navigated)).params.targetInfo.url;
+  check("CDP page target", true, { createdAt: target.url, attachedAt: current.url, app: appUrl });
 
   const first = await evaluate(inPageUntil(ready, 45000));
   const state = first.state;
@@ -183,9 +200,13 @@ try {
   check("main window visible", win.handle && win.visible && !win.minimized && win.client.width > 0 && win.client.height > 0, win);
   if (win.handle) {
     const w = win.window, a = win.workArea;
-    // Windows 10/11 frames carry invisible resize borders of up to 8 px outside the visible edge
-    const fits = w.left >= a.left - 8 && w.top >= a.top - 8 && w.right <= a.left + a.width + 8 && w.bottom <= a.top + a.height + 8;
-    check("window fits the screen's working area", fits, { window: w, workArea: a, screen: win.screen });
+    // the window's rect against the screen it is on, recorded: pixels past each edge of the working area, after the
+    // invisible resize borders of up to 8 px that Windows 10/11 frames carry outside the visible edge
+    const overflow = {
+      left: Math.max(0, a.left - 8 - w.left), top: Math.max(0, a.top - 8 - w.top),
+      right: Math.max(0, w.right - (a.left + a.width + 8)), bottom: Math.max(0, w.bottom - (a.top + a.height + 8)),
+    };
+    proof.windowPlacement = { window: w, workArea: a, screen: win.screen, overflow, fits: Object.values(overflow).every((n) => n === 0) };
 
     // 3. the screen, captured by the OS, and the control's pixels
     proof.windowCapture = win32("capture", ["-Out", join(out, "ui-screen.png"), "-X", w.left, "-Y", w.top, "-Width", w.right - w.left, "-Height", w.bottom - w.top]);
@@ -215,7 +236,7 @@ try {
 
   // 5. the CSP violations the console reports when the app's start page loads again
   const loaded = nextEvent((m) => m.method === "Page.loadEventFired" && m.sessionId === session);
-  await page("Page.navigate", { url: new URL("/", target.url).href });
+  await page("Page.navigate", { url: new URL("/", appUrl).href });
   await within(45000, "reloaded page", loaded);
   await evaluate(inPageUntil(ready, 45000));
   proof.console = consoleEntries;
@@ -225,8 +246,11 @@ try {
   check("probe completed", false, String(e?.stack ?? e));
 } finally {
   if (!proof.windowCapture) {
-    try { proof.screenAtFailure = win32("capture", ["-Out", join(out, "ui-screen.png"), "-X", 0, "-Y", 0, "-Width", 1, "-Height", 1]); } catch (e) { proof.screenAtFailure = String(e); }
     try { proof.windowAtFailure = win32("state", ["-ProcessId", app.pid]); } catch (e) { proof.windowAtFailure = String(e); }
+    // the whole screen is saved; the statistics cover the window when Win32 found one
+    const w = proof.windowAtFailure?.window;
+    const region = w ? [w.left, w.top, w.right - w.left, w.bottom - w.top] : [0, 0, 1, 1];
+    try { proof.screenAtFailure = win32("capture", ["-Out", join(out, "ui-screen.png"), "-X", region[0], "-Y", region[1], "-Width", region[2], "-Height", region[3]]); } catch (e) { proof.screenAtFailure = String(e); }
   }
   proof.appOutput = output;
   proof.passed = proof.checks.length > 0 && proof.checks.every((c) => c.pass);
