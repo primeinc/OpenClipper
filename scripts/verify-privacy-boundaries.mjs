@@ -8,6 +8,14 @@ assert.equal(security.assetProtocol.enable,false);
 assert.deepEqual(security.assetProtocol.scope,[]);
 assert.equal(config.bundle.createUpdaterArtifacts,false);
 assert.deepEqual(config.plugins.updater,{pubkey:"",endpoints:[]});
+// Tauri adds a nonce for index.html's own <style> to style-src (tauri 2.11.5 crates/tauri/src/manager/mod.rs:96-104,
+// :126-153), and a nonce makes the browser ignore 'unsafe-inline' there; the UI's CSS-in-JS inserts <style> elements and
+// style attributes at runtime, so without these two directives the app renders unstyled behind its window (WI-751).
+for (const [name, csp] of [["csp", security.csp], ["devCsp", security.devCsp]]) {
+  const directives = Object.fromEntries(csp.split(";").map(s => s.trim().split(/\s+/)).filter(p => p[0]).map(([d, ...v]) => [d, v]));
+  assert.ok(directives["style-src-elem"]?.includes("'unsafe-inline'"), name + ": style-src-elem must allow runtime <style> elements");
+  assert.ok(directives["style-src-attr"]?.includes("'unsafe-inline'"), name + ": style-src-attr must allow runtime style attributes");
+}
 const sources=security.csp.split(";").flatMap(s=>s.trim().split(/\s+/).slice(1));
 for(const source of sources){
   assert.ok(!["*","http:","https:","ws:","wss:"].includes(source),"Unrestricted CSP: "+source);
