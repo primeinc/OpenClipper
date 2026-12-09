@@ -11,7 +11,7 @@
 // recorded with its evidence; the run passes only when all pass. Outbound traffic goes to a local proxy that refuses it.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, watch } from "node:fs";
+import { existsSync, realpathSync, watch } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -64,8 +64,9 @@ await new Promise((ok, fail) => { deny.once("error", fail); deny.listen(0, "127.
 const proxy = `http://127.0.0.1:${deny.address().port}`;
 const bypass = "localhost;127.0.0.1;tauri.localhost;ipc.localhost;grepcut-media.localhost";
 // WebView2's environment variables override the app's own user data folder; the browser writes its DevTools port
-// into <folder>/EBWebView/DevToolsActivePort once it listens
-const webviewData = await mkdtemp(join(tmpdir(), "oc-visual-webview-"));
+// into <folder>/EBWebView/DevToolsActivePort once it listens. The folder is watched by its long path: libuv aborts
+// the process on the first event of a watch on a path holding an 8.3 short name, as os.tmpdir() can on Windows
+const webviewData = realpathSync.native(await mkdtemp(join(tmpdir(), "oc-visual-webview-")));
 const portFile = join(webviewData, "EBWebView", "DevToolsActivePort");
 const portWritten = new Promise((ok) => {
   const watcher = watch(webviewData, { recursive: true }, () => { if (existsSync(portFile)) { watcher.close(); ok(); } });
